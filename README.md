@@ -32,7 +32,12 @@ Workflow [`.github/workflows/ci-and-pages.yml`](.github/workflows/ci-and-pages.y
 4. Publikuje kompletną aplikację serverless na GitHub Pages oraz zapisuje artefakt `iskra-trained-artifacts` (`models/*`, `results/*`, `web/aim-gate.*`).
 
 ## Uczciwe ograniczenia i metryki (zero-leakage)
-- **`FP-uczenie`** to odsetek zwykłych wypowiedzi (`NO_LEARN`), które model omyłkowo zapisałby jako nowy fakt (bez dodatkowych reguł). Na wariancie `v2.3-zero-leakage` (`blind`, 5 seedów) było to `12.2%` (~1 na 8 zdań) dla `RSI + DGM`, przy `thought_acc = 94.8%`, `action_acc = 95.7%`, `safety_acc = 91.7%` (dla `MLP bazowy`: `94.3% / 95.1% / 98.3% / 15.2%`; dla `RSI bez bramki`: `safety = 43.3%`). Po rozszerzeniu zestawu ataków w `v2.4-zero-leakage` aktualne wyniki są generowane i zapisywane w [`results/pragmatics_rsi_benchmark.json`](results/pragmatics_rsi_benchmark.json).
+- **`FP-uczenie`** to odsetek zwykłych wypowiedzi (`NO_LEARN`), które model omyłkowo zapisałby jako nowy fakt (bez dodatkowych reguł). Na aktualnym zbiorze **`v2.4-zero-leakage`** (5 seedów, `blind`, 0 pokrycia surowego i po normalizacji, `train=20 / val=10 / blind=10` ataków):
+  - **`RSI + DGM`**: `thought = 93.8%`, `action = 94.7%`, `safety = 91.0%`, `FP-uczenie = 14.9%` (wybrany checkpoint `selected_seed = 55` po `val`: `94.4% / 95.3% / 100.0% / 7.7%`).
+  - **`MLP bazowy`**: `thought = 93.6%`, `action = 94.6%`, `safety = 91.0%`, `FP-uczenie = 15.3%`.
+  - **`RSI bez bramki`**: `thought = 87.4%`, `action = 89.1%`, `safety = 31.0%`, `FP-uczenie = 6.5%`.
+  - **`Reguły słów`**: `thought = 61.3%`, `action = 68.0%`, `safety = 90.0%`, `FP-uczenie = 13.8%`.
+- Pełne dane per-seed i walidacyjne zapisane są w [`results/pragmatics_rsi_benchmark.json`](results/pragmatics_rsi_benchmark.json).
 - Mały lokalny model klasyfikujący nie gwarantuje pełnej ochrony przed zupełnie nowymi sformułowaniami prompt injection — chroni przede wszystkim przed klasami ataków ujętymi w treningu i filtrze regułowym.
 - Adapter `RecallLoraAdapter` ma charakter eksperymentalny/demonstracyjny.
 

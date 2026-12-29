@@ -7,8 +7,8 @@
   "nodes_saved_pct": 40.0,
   "duplicate_weight_bytes": 0,
   "total_raw_weight_bytes": 695724,
-  "total_rules24_bytes": 600111,
-  "total_rules24_saved_bytes": 95613,
+  "total_rules24_bytes": 600224,
+  "total_rules24_saved_bytes": 95500,
   "total_rules24_saved_pct": 13.7,
   "aim_convert_ner": {
     "exact": true,
@@ -31,9 +31,9 @@
         "Sigmoid": 1
       },
       "raw_weight_bytes": 315208,
-      "rules24_bytes": 272128,
-      "rules24_saved_bytes": 43080,
-      "rules24_saved_pct": 13.7
+      "rules24_bytes": 272241,
+      "rules24_saved_bytes": 42967,
+      "rules24_saved_pct": 13.6
     },
     {
       "name": "chat_recall.onnx",
