@@ -243,7 +243,8 @@ class IskraStateStore:
             self._init_fresh_state()
 
     def _capture_snap(self, ver: int, prag_changed: bool = False) -> Dict[str, Any]:
-        prev_snap = self.snapshots[-1] if self.snapshots else None
+        snaps = getattr(self, "snapshots", None) or []
+        prev_snap = snaps[-1] if snaps else None
         if prag_changed or not prev_snap:
             wp = os.path.join(self.snaps_dir, f"prag_v{ver}.npz")
             op = os.path.join(self.snaps_dir, f"prag_v{ver}.onnx")
