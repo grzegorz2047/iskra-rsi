@@ -36,12 +36,14 @@ MODEL_NAMES = [
     "chat_recall.onnx",
     "chat_ner.onnx",
     "chat_nlg.onnx",
+    "chat_math.onnx",
 ]
 BASELINE_NODES = {
     "chat_pragmatics.onnx": 13,
     "chat_recall.onnx": 6,
     "chat_ner.onnx": 5,
     "chat_nlg.onnx": 11,
+    "chat_math.onnx": 8,
 }
 
 

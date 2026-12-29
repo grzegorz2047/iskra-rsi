@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
   <title>Iskra — Autonomiczny Czat RSI · Poziom 6 DGM Lab</title>
-  <link rel="stylesheet" href="./style.css?v=10" />
+  <link rel="stylesheet" href="./style.css?v=11" />
 </head>
 <body>
   <div class="app-shell">
@@ -20,7 +20,7 @@
             <span class="brand-pill pill-gen" id="gen-pill">Gen 0</span>
             <span class="brand-pill pill-mode" id="mode-pill">WASM</span>
           </div>
-          <div class="brand-sub">4 lokalne modele ONNX WASM + bramka AIM · Autonomiczne uczenie RSI bez przycisków „Popraw / Naucz”</div>
+          <div class="brand-sub">5 lokalnych modeli ONNX WASM + bramka AIM · Autonomiczne uczenie RSI bez przycisków „Popraw / Naucz”</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -69,7 +69,7 @@
             <button id="send-btn" type="submit" disabled>Wyślij</button>
           </form>
           <div class="composer-footnote">
-            <span id="status-line">Ładowanie 4 lokalnych modeli ONNX Runtime WASM…</span>
+            <span id="status-line">Ładowanie 5 lokalnych modeli ONNX Runtime WASM…</span>
           </div>
         </div>
       </main>
@@ -133,6 +133,10 @@
               <div id="aliases-list" class="list-stack muted">Brak aliasów.</div>
             </div>
             <div class="card-block">
+              <h3>Wzory i przeliczniki RSI (<span id="formulas-count">0</span>)</h3>
+              <div id="formulas-list" class="list-stack muted">Brak wzorów — np. „Cena brutto to cena netto razy 1,23”.</div>
+            </div>
+            <div class="card-block">
               <h3>Nowe i poprawione fakty (<span id="cards-count">0</span>)</h3>
               <div id="user-cards-list" class="list-stack muted">Brak nowych kart — porozmawiaj, aby nauczyć Iskrę.</div>
             </div>
@@ -191,6 +195,10 @@
               <div id="aim-audit-box" class="table-wrap muted">Ładowanie raportu AIM…</div>
             </div>
             <div class="card-block">
+              <h3>Tryb badawczy — Iskra-MathNet (ONNX)</h3>
+              <div id="math-research-box" class="table-wrap muted">Ładowanie metryk modelu arytmetycznego…</div>
+            </div>
+            <div class="card-block">
               <h3>Drzewo pokoleń DGM (Poziom 6)</h3>
               <div id="dgm-tree" class="list-stack muted">—</div>
             </div>
@@ -208,6 +216,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.mjs?v=10"></script>
+  <script type="module" src="./app.mjs?v=11"></script>
 </body>
 </html>

@@ -1,6 +1,7 @@
-// Offline tool_use runtime for Iskra Chat-RSI: sharded Polish dictionary lookup (`./dict/*.json`).
+// Offline tool_use runtime for Iskra Chat-RSI: sharded Polish dictionary lookup (`./dict/*.json`)
+// + calculator registry entry & 2-step working-memory -> long-term consolidation.
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection } from './text_utils.mjs?v=10';
+import { foldPl, detectInjection } from './text_utils.mjs?v=11';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {
@@ -12,6 +13,17 @@ export const TOOL_REGISTRY = {
         query: { type: 'string', description: 'Szukane słowo lub krótki termin po polsku (np. „oksymoron”, „hipokampu”).' },
       },
       required: ['query'],
+    },
+  },
+  calculator: {
+    name: 'calculator',
+    description: 'Bezpieczny deterministyczny parser matematyczny (bez eval) dla wyrażeń symbolicznych, polskich określeń słownych oraz własnych wzorów/przeliczników RSI.',
+    parameters: {
+      type: 'object',
+      properties: {
+        expr: { type: 'string', description: 'Wyrażenie matematyczne lub wzór (np. „47 * 23”, „20% z 350”, „sqrt(144)”).' },
+      },
+      required: ['expr'],
     },
   },
 };
@@ -98,6 +110,63 @@ export class DictionaryTool {
     });
     this.manifest = null;
     this.shardCache = new Map();
+    this.workingMemory = new Map();
+  }
+
+  recordWorkingMemoryHit(res, alreadySavedInCards = false) {
+    if (!res || !res.found || !res.lemma) {
+      return { count: 0, shouldAutoConsolidate: false, alreadySaved: false };
+    }
+    const key = foldPl(res.lemma);
+    const prev = this.workingMemory.get(key) || {
+      lemma: res.lemma,
+      pos: res.pos || '',
+      definition: (res.definitions && res.definitions[0]) || '',
+      count: 0,
+      pinned: false,
+      consolidated: false,
+    };
+    prev.count += 1;
+    if (alreadySavedInCards) prev.pinned = true;
+    this.workingMemory.set(key, prev);
+    const alreadySaved = Boolean(alreadySavedInCards || prev.pinned || prev.consolidated);
+    return {
+      count: prev.count,
+      shouldAutoConsolidate: !alreadySaved && prev.count >= 2,
+      alreadySaved,
+      entry: { ...prev },
+    };
+  }
+
+  markPinned(lemma) {
+    const key = foldPl(lemma || '');
+    const entry = this.workingMemory.get(key);
+    if (entry) {
+      entry.pinned = true;
+      this.workingMemory.set(key, entry);
+    }
+  }
+
+  markConsolidated(lemma) {
+    const key = foldPl(lemma || '');
+    const entry = this.workingMemory.get(key);
+    if (entry) {
+      entry.consolidated = true;
+      this.workingMemory.set(key, entry);
+    }
+  }
+
+  clearWorkingMemory() {
+    this.workingMemory.clear();
+  }
+
+  getWorkingMemorySummary() {
+    return Array.from(this.workingMemory.values()).map((e) => ({
+      lemma: e.lemma,
+      count: e.count,
+      pinned: Boolean(e.pinned),
+      consolidated: Boolean(e.consolidated),
+    }));
   }
 
   async loadManifest() {

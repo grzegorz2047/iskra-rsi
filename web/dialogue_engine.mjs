@@ -14,7 +14,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=10';
+} from './text_utils.mjs?v=11';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -148,15 +148,19 @@ function buildMemorySummary(state) {
   const stylePl = STYLE_LABELS_PL[state.style_pref || 'balanced'] || 'zrównoważony';
   const aliases = state.learned_aliases || [];
   const ucards = state.user_cards_summary || [];
+  const formulas = state.learned_formulas || [];
 
   const lines = ['Oto co aktualnie pamiętam:'];
-  lines.push('• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA) + lokalny słownik definicji (`tool_use: dictionary_lookup`).');
+  lines.push('• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA), lokalny słownik definicji (`tool_use: dictionary_lookup`) oraz kalkulator i wzory RSI (`tool_use: calculator`).');
   lines.push(`• **Twój profil:** ${bits.length ? bits.join(', ') : 'jeszcze pusty'}.`);
   lines.push(`• **Styl odpowiedzi:** ${stylePl}.`);
   if (aliases.length) {
     lines.push(`• **Wyuczone aliasy (${aliases.length}):** ${aliases.slice(0, 6).map((a) => `\`${a.alias}\` → ${a.target}`).join(', ')}.`);
   } else {
     lines.push('• **Wyuczone aliasy:** brak.');
+  }
+  if (formulas.length) {
+    lines.push(`• **Wzory i przeliczniki RSI (${formulas.length}):** ${formulas.slice(0, 6).map((f) => `\`${f.label}\``).join(', ')}.`);
   }
   if (ucards.length) {
     lines.push(`• **Nowe/poprawione fakty (${ucards.length}):** ${ucards.slice(0, 6).map((c) => `**${c.title}**`).join(', ')}.`);

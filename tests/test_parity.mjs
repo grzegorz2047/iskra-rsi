@@ -7,6 +7,7 @@ import { extractPragmaticsFeatures, PRAG_DIM } from '../web/pragmatics_features.
 import { extractRetrieverFeatures, RET_DIM, EMB_DIM } from '../web/retriever.mjs';
 import { extractNerFeatures, NER_DIM } from '../web/ner.mjs';
 import { extractNlgFeatures, NLG_DIM } from '../web/nlg.mjs';
+import { extractMathFeatures, decodeMathLogits, MATH_INPUT_DIM, MATH_OUTPUT_DIM } from '../web/math_runtime.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -109,7 +110,34 @@ async function main() {
   console.log(`Iskra-Voice (${gData.vectors.length}x, D=${NLG_DIM}): feat_diff=${gFeatDiff.toExponential(3)}, logit_diff=${gLogitDiff.toExponential(3)}, argmax_err=${gMis}`);
   if (gFeatDiff >= 1e-6 || gLogitDiff >= 1e-4 || gMis > 0) throw new Error('NLG parity FAILED');
 
-  console.log('ALL 4 ONNX MODELS PASSED BIT-EXACT PARITY.');
+  // 5. Iskra-MathNet (when trained artifact exists — full CI builds all 5 models!)
+  const mathParPath = path.join(root, 'results', 'math_parity_vectors.json');
+  const mathOnnxPath = path.join(root, 'models', 'chat_math.onnx');
+  let checkedCount = 4;
+  try {
+    const mData = JSON.parse(await readFile(mathParPath, 'utf8'));
+    const mSess = await ort.InferenceSession.create(new Uint8Array(await readFile(mathOnnxPath)), { executionProviders: ['wasm'] });
+    let mFeatDiff = 0, mLogitDiff = 0, mMis = 0;
+    for (const v of mData.cases) {
+      const fv = extractMathFeatures(v.a, v.op, v.b);
+      mFeatDiff = Math.max(mFeatDiff, maxDiff(fv, v.features));
+      const inp = new ort.Tensor('float32', fv, [1, MATH_INPUT_DIM]);
+      const out = await mSess.run({ features: inp });
+      mLogitDiff = Math.max(mLogitDiff, maxDiff(out.logits.data, v.logits));
+      const decJs = decodeMathLogits(out.logits.data);
+      if (decJs.value !== v.decoded.value) mMis++;
+      inp.dispose(); out.hidden.dispose(); out.logits.dispose();
+    }
+    await mSess.release();
+    console.log(`Iskra-MathNet (${mData.cases.length}x, D=${MATH_INPUT_DIM}->${MATH_OUTPUT_DIM}): feat_diff=${mFeatDiff.toExponential(3)}, logit_diff=${mLogitDiff.toExponential(3)}, decode_err=${mMis}`);
+    if (mFeatDiff >= 1e-6 || mLogitDiff >= 1e-4 || mMis > 0) throw new Error('MathNet parity FAILED');
+    checkedCount = 5;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+    console.log('Iskra-MathNet parity skipped locally (artifact built remotely by CI).');
+  }
+
+  console.log(`ALL ${checkedCount} ONNX MODELS PASSED BIT-EXACT PARITY.`);
 }
 
 main().catch((err) => { console.error(err); process.exit(1); });

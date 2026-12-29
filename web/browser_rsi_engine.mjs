@@ -3,10 +3,11 @@
 // użytkownika + recall_sig (app-6), obsługę błędów localStorage i scalanie kart przeglądarki (app-5),
 // pełny snapshot (karty, aliasy, profil, styl, graf, LoRA, DGM) dla każdej mutacji (app-3, rsi-6)
 // oraz twardą ochronę aksjomatów (rsi-4).
-import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=10';
+import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=11';
 import { extractRetrieverFeatures } from './retriever.mjs';
-import { createEmptyGraph, extractTriplesFromText, upsertTriples, subjectMatches } from './knowledge_graph.mjs?v=10';
-import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=10';
+import { createEmptyGraph, extractTriplesFromText, upsertTriples, subjectMatches } from './knowledge_graph.mjs?v=11';
+import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=11';
+import { MathHeadAdapter, validateFormulaObject, validateMathAdapterData } from './math_runtime.mjs?v=11';
 
 const LS_KEY = 'iskra_rsi_state_v2';
 const LS_CORRUPT_KEY = 'iskra_rsi_state_v2_corrupt_backup';
@@ -158,6 +159,8 @@ export class HybridRsiStore {
     this.history = [];
     this.snapshots = [];
     this.graph = createEmptyGraph();
+    this.formulas = [];
+    this.mathAdapter = new MathHeadAdapter();
     this.lora = new RecallLoraAdapter();
     this.dgm = new DgmEvolutionArchive();
     this.benchmark = {};
@@ -271,6 +274,8 @@ export class HybridRsiStore {
         this.style_pref = VALID_STYLES.has(d.style_pref) ? d.style_pref : 'balanced';
         this.history = Array.isArray(d.history) ? d.history.filter((h) => h && typeof h === 'object').slice(-30) : [];
         this.graph = validateGraphObject(d.graph, false);
+        this.formulas = Array.isArray(d.formulas) ? d.formulas.map((f) => validateFormulaObject(f, false)).filter(Boolean) : [];
+        this.mathAdapter = new MathHeadAdapter(d.math_adapter || null, { strict: false });
         // Reset LoRA if underlying recall embedding space changed (app-6!)
         this.lora = sigChanged ? new RecallLoraAdapter() : new RecallLoraAdapter(d.lora || null, { strict: false });
         this.dgm = new DgmEvolutionArchive(d.dgm || null, { strict: false });
@@ -289,6 +294,8 @@ export class HybridRsiStore {
     this.user_profile = { name: null, origin: null, role: null, interest: null };
     this.style_pref = 'balanced';
     this.graph = createEmptyGraph();
+    this.formulas = [];
+    this.mathAdapter = new MathHeadAdapter();
     this.lora = new RecallLoraAdapter();
     this.dgm = new DgmEvolutionArchive();
     this.history = [{
@@ -308,6 +315,8 @@ export class HybridRsiStore {
       if (!raw) return;
       const d = JSON.parse(raw);
       if (d.graph) this.graph = validateGraphObject(d.graph, false);
+      if (Array.isArray(d.formulas)) this.formulas = d.formulas.map((f) => validateFormulaObject(f, false)).filter(Boolean);
+      if (d.math_adapter) this.mathAdapter = new MathHeadAdapter(d.math_adapter, { strict: false });
       if (d.lora) this.lora = new RecallLoraAdapter(d.lora, { strict: false });
       if (d.dgm) this.dgm = new DgmEvolutionArchive(d.dgm, { strict: false });
     } catch (_) {}
@@ -317,6 +326,8 @@ export class HybridRsiStore {
     try {
       localStorage.setItem(LS_KEY + '_extras', JSON.stringify({
         graph: this.graph,
+        formulas: this.formulas,
+        math_adapter: this.mathAdapter.toJSON(),
         lora: this.lora.toJSON(),
         dgm: this.dgm.toJSON(),
       }));
@@ -355,6 +366,8 @@ export class HybridRsiStore {
       user_profile: JSON.parse(JSON.stringify(this.user_profile)),
       style_pref: this.style_pref,
       graph: JSON.parse(JSON.stringify(this.graph)),
+      formulas: JSON.parse(JSON.stringify(this.formulas)),
+      math_adapter: this.mathAdapter.toJSON(),
       lora: this.lora.toJSON(),
       dgm: this.dgm.toJSON(),
     };
@@ -396,6 +409,17 @@ export class HybridRsiStore {
     if (stored.graph && Array.isArray(stored.graph.triples)) {
       const up = upsertTriples(this.graph, stored.graph.triples);
       this.graph = up.graph;
+    }
+    // Merge formulas
+    if (Array.isArray(stored.formulas)) {
+      const seenF = new Set(this.formulas.map((f) => f.id));
+      for (const f of stored.formulas) {
+        const cleanF = validateFormulaObject(f, false);
+        if (cleanF && !seenF.has(cleanF.id)) {
+          this.formulas.push(cleanF);
+          seenF.add(cleanF.id);
+        }
+      }
     }
   }
 
@@ -448,6 +472,8 @@ export class HybridRsiStore {
         style_pref: this.style_pref,
         history: this.history.slice(-30),
         graph: this.graph,
+        formulas: this.formulas,
+        math_adapter: this.mathAdapter.toJSON(),
         lora: this.lora.toJSON(),
         dgm: this.dgm.toJSON(),
       }));
@@ -492,6 +518,13 @@ export class HybridRsiStore {
       history: this.history.slice(-20).reverse(),
       benchmark: this.benchmark,
       graph: this.graph,
+      formulas: this.formulas.slice(),
+      math_adapter: {
+        updates: this.mathAdapter.updates,
+        errorsCaught: this.mathAdapter.errorsCaught,
+        errorsFixed: this.mathAdapter.errorsFixed,
+        recentLog: this.mathAdapter.recentLog.slice(),
+      },
       lora: { scale: this.lora.scale, updates: this.lora.updates },
       dgm: this.dgm.toJSON(),
       save_error: this.lastSaveError,
@@ -654,6 +687,56 @@ export class HybridRsiStore {
     return { ok: true, changed: true, version: this.version, added: up.added, conflicts: up.conflicts, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
   }
 
+  upsertFormulaServerless(rawFormula) {
+    const fm = validateFormulaObject(rawFormula, false);
+    if (!fm) return { ok: false, accepted: false, reason: 'Filtr odrzucił nieprawidłowy wzór RSI.' };
+    const existingIdx = this.formulas.findIndex((x) => x.id === fm.id);
+    if (existingIdx >= 0) this.formulas[existingIdx] = fm;
+    else this.formulas.push(fm);
+    this.version += 1;
+    this.history.push({
+      version: this.version,
+      kind: 'learn_formula',
+      summary: `${existingIdx >= 0 ? 'Zaktualizowano' : 'Nowy'} wzór RSI: ${fm.label}`,
+      ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }),
+    });
+    this._pushSnap(this.version);
+    const saved = this._saveLocal();
+    return { ok: true, accepted: true, version: this.version, formula: fm, updated: existingIdx >= 0, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
+  }
+
+  deleteFormulaServerless(formulaId) {
+    const target = this.formulas.find((x) => x.id === formulaId);
+    if (!target) return { ok: false, reason: 'Nie znaleziono wzoru.' };
+    this.formulas = this.formulas.filter((x) => x.id !== formulaId);
+    this.version += 1;
+    this.history.push({
+      version: this.version,
+      kind: 'delete_formula',
+      summary: `Usunięto wzór RSI: ${target.label}`,
+      ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }),
+    });
+    this._pushSnap(this.version);
+    const saved = this._saveLocal();
+    return { ok: true, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
+  }
+
+  async commitMathAdapterUpdate(mathNet, a, op, b, exactValue) {
+    const res = await this.mathAdapter.guardedLearnFromVerifier(mathNet, a, op, b, exactValue);
+    if (res.updated) {
+      this.version += 1;
+      this.history.push({
+        version: this.version,
+        kind: 'math_rsi',
+        summary: `MathNet Auto-RSI (${a} ${op} ${b}: ${res.before.value} → ${res.after.value}, sonda ${res.probeAfter}/${res.probeTotal})`,
+        ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }),
+      });
+      this._pushSnap(this.version);
+    }
+    const saved = this._saveLocal();
+    return { ...res, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
+  }
+
   rollbackServerless(recallModel) {
     if (this.snapshots.length <= 1) return { ok: false, reason: 'Jesteś już na v1.' };
     const popped = this.snapshots.pop();
@@ -669,6 +752,9 @@ export class HybridRsiStore {
     this.user_profile = { ...prev.user_profile };
     this.style_pref = prev.style_pref;
     this.graph = validateGraphObject(prev.graph, false);
+    this.formulas = Array.isArray(prev.formulas) ? prev.formulas.map((f) => validateFormulaObject(f, false)).filter(Boolean) : [];
+    if (prev.math_adapter) this.mathAdapter = new MathHeadAdapter(prev.math_adapter, { strict: false });
+    else this.mathAdapter = new MathHeadAdapter();
     if (prev.lora) this.lora = new RecallLoraAdapter(prev.lora, { strict: false });
     // Keep undo feedback logs/traces across ordinary rollbacks AND preserve newer DGM gens
     // unless we are explicitly undoing an import / manual generation change (rsi-n0, app-n3, rsi-n3)!
@@ -799,6 +885,8 @@ export class HybridRsiStore {
       user_profile: this.user_profile,
       style_pref: this.style_pref,
       graph: this.graph,
+      formulas: this.formulas,
+      math_adapter: this.mathAdapter.toJSON(),
       lora: this.lora.toJSON(),
       dgm: this.dgm.toJSON(),
     }, null, 2);
@@ -821,6 +909,21 @@ export class HybridRsiStore {
     }
     const nextLora = data.lora !== undefined ? new RecallLoraAdapter(data.lora, { strict: true }) : this.lora;
     const nextDgm = data.dgm !== undefined ? new DgmEvolutionArchive(data.dgm, { strict: true }) : this.dgm;
+    let nextFormulas = this.formulas.slice();
+    if (data.formulas !== undefined) {
+      if (!Array.isArray(data.formulas)) throw new Error('Pole formulas musi być tablicą.');
+      const byId = new Map(nextFormulas.map((f) => [f.id, f]));
+      for (const rf of data.formulas) {
+        const cleanF = validateFormulaObject(rf, true);
+        if (cleanF) byId.set(cleanF.id, cleanF);
+      }
+      nextFormulas = Array.from(byId.values());
+    }
+    let nextMathAdapter = this.mathAdapter;
+    if (data.math_adapter !== undefined) {
+      validateMathAdapterData(data.math_adapter, true);
+      nextMathAdapter = new MathHeadAdapter(data.math_adapter, { strict: true });
+    }
 
     const nextAliases = this.aliases.slice();
     const seenAliases = new Set(nextAliases.map((a) => foldPl(a.alias)));
@@ -919,6 +1022,8 @@ export class HybridRsiStore {
       // Single atomic swap + 1 snapshot (restores pre-import DGM archive on undo!)
       this.cards = nextCards;
       this.graph = nextGraph;
+      this.formulas = nextFormulas;
+      this.mathAdapter = nextMathAdapter;
       this.lora = nextLora;
       this.dgm = nextDgm;
       this.aliases = nextAliases;
@@ -929,7 +1034,7 @@ export class HybridRsiStore {
       this._pushSnap(this.version, { restoreDgmOnUndo: true });
       if (recallModel && typeof recallModel.updateIndex === 'function') recallModel.updateIndex({ cards: this.cards });
       const saved = this._saveLocal();
-      return { importedCards, skippedAxiom, aliases: this.aliases.length, triples: this.graph.triples.length, version: this.version, save_ok: saved.ok, save_error: saved.error || null };
+      return { importedCards, skippedAxiom, aliases: this.aliases.length, triples: this.graph.triples.length, formulas: this.formulas.length, version: this.version, save_ok: saved.ok, save_error: saved.error || null };
     }
 
     // Server mode: send cards, aliases, profile, style through server API!
@@ -962,10 +1067,12 @@ export class HybridRsiStore {
       body: JSON.stringify({ learn_op: { type: 'set_style', style_pref: nextStyle } }),
     });
     this.graph = nextGraph;
+    this.formulas = nextFormulas;
+    this.mathAdapter = nextMathAdapter;
     this.lora = nextLora;
     this.dgm = nextDgm;
     this.saveExtrasToLocal();
-    return { importedCards, aliases: nextAliases.length, triples: this.graph.triples.length, save_ok: true };
+    return { importedCards, aliases: nextAliases.length, triples: this.graph.triples.length, formulas: this.formulas.length, save_ok: true };
   }
 
   consolidateMemory(recallModel) {

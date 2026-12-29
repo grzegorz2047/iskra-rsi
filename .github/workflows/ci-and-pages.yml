@@ -58,20 +58,22 @@ jobs:
       - name: Compile aim/dgm_gate.aim to WASM & standalone page (AIM v24.0.1)
         run: python aim/compile_aim_gate.py --aim-dir _aim_compiler
 
-      - name: Train all 4 Iskra ONNX models & 5-seed RSI benchmark (remote!)
+      - name: Train all 5 Iskra ONNX models & 5-seed RSI benchmark (remote!)
         run: python train_all.py
 
-      - name: Run all 9 verification suites
+      - name: Run all 11 verification suites
         run: |
           node tests/test_parity.mjs
           node tests/test_engine_parity.mjs
           node tests/test_levels_2_to_6.mjs
           node tests/test_review_regressions.mjs
           node tests/test_tool_use_dict.mjs
+          node tests/test_math_and_hybrid.mjs
           python tests/test_retriever_ner_nlg.py
           python tests/test_pragmatics_and_rsi.py
           python tests/test_server_atomicity.py
           python tests/test_build_dict.py
+          python tests/test_math_model.py
 
       - name: Run AIM v24.0.1 ONNX verification & lossless weight audit
         run: python aim/audit_iskra_onnx.py --aim-dir _aim_compiler
@@ -86,6 +88,7 @@ jobs:
             models/chat_recall.onnx
             models/chat_ner.onnx
             models/chat_nlg.onnx
+            models/chat_math.onnx
             models/cards_index.json
             models/pragmatics_weights.npz
             models/recall_weights.npz
@@ -95,6 +98,8 @@ jobs:
             results/recall_parity_vectors.json
             results/ner_parity_vectors.json
             results/nlg_parity_vectors.json
+            results/math_benchmark.json
+            results/math_parity_vectors.json
             results/aim_optimization_audit.json
             web/aim-gate.html
             web/aim-gate.wasm
@@ -120,8 +125,8 @@ jobs:
           mkdir -p dist-pages/models dist-pages/results dist-pages/docs dist-pages/aim dist-pages/dict
           cp -r web/* dist-pages/
           cp -r _dict_kaikki_cache/* dist-pages/dict/
-          cp models/chat_pragmatics.onnx models/chat_recall.onnx models/chat_ner.onnx models/chat_nlg.onnx models/cards_index.json dist-pages/models/
-          cp results/pragmatics_rsi_benchmark.json results/aim_optimization_audit.json dist-pages/results/
+          cp models/chat_pragmatics.onnx models/chat_recall.onnx models/chat_ner.onnx models/chat_nlg.onnx models/chat_math.onnx models/cards_index.json dist-pages/models/
+          cp results/pragmatics_rsi_benchmark.json results/aim_optimization_audit.json results/math_benchmark.json dist-pages/results/
           cp docs/ROADMAP_LEVELS.md dist-pages/docs/
           cp aim/dgm_gate.aim aim/dgm_gate.test.csv dist-pages/aim/
           touch dist-pages/.nojekyll

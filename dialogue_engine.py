@@ -193,9 +193,10 @@ def _build_memory_summary(state: Dict[str, Any]) -> str:
     style_pl = STYLE_LABELS_PL.get(state.get("style_pref", "balanced"), "zrównoważony")
     aliases = state.get("learned_aliases") or []
     ucards = state.get("user_cards_summary") or []
+    formulas = state.get("learned_formulas") or []
 
     lines = ["Oto co aktualnie pamiętam:"]
-    lines.append("• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA) + lokalny słownik definicji (`tool_use: dictionary_lookup`).")
+    lines.append("• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA), lokalny słownik definicji (`tool_use: dictionary_lookup`) oraz kalkulator i wzory RSI (`tool_use: calculator`).")
     lines.append(f"• **Twój profil:** {', '.join(pf_bits) if pf_bits else 'jeszcze pusty'}.")
     lines.append(f"• **Styl odpowiedzi:** {style_pl}.")
     if aliases:
@@ -203,6 +204,9 @@ def _build_memory_summary(state: Dict[str, Any]) -> str:
         lines.append(f"• **Wyuczone aliasy ({len(aliases)}):** {a_str}.")
     else:
         lines.append("• **Wyuczone aliasy:** brak.")
+    if formulas:
+        f_str = ", ".join(f"`{f['label']}`" for f in formulas[:6])
+        lines.append(f"• **Wzory i przeliczniki RSI ({len(formulas)}):** {f_str}.")
     if ucards:
         c_str = ", ".join(f"**{c['title']}**" for c in ucards[:6])
         lines.append(f"• **Nowe/poprawione fakty ({len(ucards)}):** {c_str}.")

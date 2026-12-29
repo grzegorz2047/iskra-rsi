@@ -342,3 +342,58 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .tool-pin-btn:hover:not(:disabled) { background: rgba(99, 102, 241, 0.28); }
 .tool-pin-btn:disabled { opacity: 0.65; cursor: default; }
+
+.research-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  min-height: 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 116, 144, 0.22);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.research-toggle-btn.off {
+  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.45);
+  color: #94a3b8;
+}
+.tool-steps {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: #94a3b8;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.tool-research-box {
+  margin-top: 8px;
+  padding: 7px 9px;
+  max-width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.42;
+  word-break: break-word;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.55);
+  color: #e2e8f0;
+}
+.tool-research-ok {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(6, 95, 70, 0.2);
+  color: #a7f3d0;
+}
+.tool-research-fix {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(146, 64, 14, 0.2);
+  color: #fde68a;
+}
+@media (max-width: 680px) {
+  .research-toggle-btn { margin-left: 0; margin-top: 5px; min-height: 28px; }
+}
