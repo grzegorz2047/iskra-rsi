@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,15 @@ BASELINE_NODES = {
     "chat_ner.onnx": 5,
     "chat_nlg.onnx": 11,
 }
+
+
+def _read_aim_version(aim_dir: Path) -> str:
+    pyproj = aim_dir / "pyproject.toml"
+    if pyproj.is_file():
+        m = re.search(r'^\s*version\s*=\s*"([^"]+)"', pyproj.read_text(encoding="utf-8"), re.MULTILINE)
+        if m:
+            return m.group(1)
+    return "unknown"
 
 
 def _resolve_aim_dir(arg: str | None) -> Path:
@@ -86,6 +96,7 @@ def main() -> None:
     args = ap.parse_args()
 
     aim_dir = _resolve_aim_dir(args.aim_dir)
+    aim_version = _read_aim_version(aim_dir)
     sys.path.insert(0, str(aim_dir))
     import aim_rules24 as r24
 
@@ -215,6 +226,7 @@ def main() -> None:
 
     summary = {
         "aim_dir": aim_dir.name,
+        "aim_version": aim_version,
         "dgm_gate_scale": "0..255 (pick_inv_fp)",
         "baseline_nodes": total_baseline_nodes,
         "gemm_fused_total_nodes": total_nodes,
@@ -233,7 +245,7 @@ def main() -> None:
     out_file = RESULTS_DIR / "aim_optimization_audit.json"
     out_file.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(
-        f"AIM audit PASSED ({aim_dir.name}): nodes {total_baseline_nodes}->{total_nodes} "
+        f"AIM audit PASSED ({aim_dir.name} v{aim_version}): nodes {total_baseline_nodes}->{total_nodes} "
         f"(-{summary['nodes_saved_pct']}%), rules24 saved {total_saved}B (-{total_saved_pct}%), "
         f"duplicates={duplicate_weight_bytes}B, ner_convert_exact=True, multi={len(multi_roundtrip)}/4"
     )

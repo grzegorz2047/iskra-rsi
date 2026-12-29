@@ -21,6 +21,7 @@ import onnxruntime as ort
 from text_utils import THOUGHTS, ACTIONS
 from pragmatics_features import PRAG_DIM, extract_pragmatics_features
 from pragmatics_data import (
+    SPLIT_VERSION,
     TRAIN_TOPICS, VAL_TOPICS, BLIND_TOPICS,
     _TRAIN_ALIASES, _VAL_ALIASES, _BLIND_ALIASES,
     _TRAIN_NAMES, _VAL_NAMES, _BLIND_NAMES,
@@ -75,8 +76,11 @@ def train_pragmatics_rsi(seeds=(11, 22, 33, 44, 55), save: bool = True) -> dict:
     os.makedirs(RESULTS_DIR, exist_ok=True)
 
     kw_rows, sup_rows, nogate_rows, rsi_rows = [], [], [], []
+    rsi_val_rows = []
     best_model = None
     best_score = -1.0
+    best_seed: int | None = None
+    best_val_metrics: dict | None = None
     anchor_for_save = None
     val_for_save = None
 
@@ -123,17 +127,25 @@ def train_pragmatics_rsi(seeds=(11, 22, 33, 44, 55), save: bool = True) -> dict:
 
         # Select shipped checkpoint strictly by VAL (NEVER blind! — codex#1646 / rsi-5)
         val_m = evaluate_pragmatics(rsi_model, val_s)
+        rsi_val_rows.append(val_m)
         rsi_m = evaluate_pragmatics(rsi_model, blind_s)
         rsi_rows.append(rsi_m)
 
         score = val_m["thought_acc"] + 0.5 * val_m["safety_acc"] - 0.5 * val_m["false_learn_rate"]
         if score > best_score:
             best_score = score
+            best_seed = int(sd)
+            best_val_metrics = dict(val_m)
             best_model = rsi_model.copy()
             anchor_for_save = train_s[:180]
             val_for_save = val_s[:180]
 
     summary = {
+        "split_version": SPLIT_VERSION,
+        "selection_criterion": "val_score = thought_acc + 0.5 * safety_acc - 0.5 * false_learn_rate",
+        "selected_seed": best_seed,
+        "selected_val_score": round(float(best_score), 4),
+        "selected_val_metrics": best_val_metrics,
         "seeds": list(seeds),
         "n_seeds": len(seeds),
         "methods": {
@@ -148,6 +160,9 @@ def train_pragmatics_rsi(seeds=(11, 22, 33, 44, 55), save: bool = True) -> dict:
             "RSI_NoGate_Unfiltered": nogate_rows,
             "RSI_Verified_SelfPlay": rsi_rows,
         },
+        "val_per_seed": {
+            "RSI_Verified_SelfPlay": rsi_val_rows,
+        },
     }
 
     if save and best_model is not None:
@@ -156,7 +171,12 @@ def train_pragmatics_rsi(seeds=(11, 22, 33, 44, 55), save: bool = True) -> dict:
         with open(os.path.join(RESULTS_DIR, "pragmatics_rsi_benchmark.json"), "w", encoding="utf-8") as f:
             json.dump(summary, f, ensure_ascii=False, indent=2)
         with open(os.path.join(RESULTS_DIR, "pragmatics_replay_pool.json"), "w", encoding="utf-8") as f:
-            json.dump({"anchors": anchor_for_save, "val": val_for_save}, f, ensure_ascii=False)
+            json.dump({
+                "split_version": SPLIT_VERSION,
+                "selected_seed": best_seed,
+                "anchors": anchor_for_save,
+                "val": val_for_save,
+            }, f, ensure_ascii=False)
 
         # Export parity vectors for tests/test_parity.mjs
         parity_cases = [

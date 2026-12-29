@@ -27,10 +27,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Checkout AIM compiler (read-only for unit tests of aim/dgm_gate.aim)
+      - name: Checkout AIM compiler (read-only, pinned to v24.0.1)
         uses: actions/checkout@v4
         with:
           repository: grzegorz2047/aim-language
+          ref: v24.0.1
           path: _aim_compiler
           fetch-depth: 1
 
@@ -54,6 +55,9 @@ jobs:
       - name: Run AIM unit tests for aim/dgm_gate.aim
         run: python _aim_compiler/aim.py test aim/dgm_gate.aim aim/dgm_gate.test.csv
 
+      - name: Compile aim/dgm_gate.aim to WASM & standalone page (AIM v24.0.1)
+        run: python aim/compile_aim_gate.py --aim-dir _aim_compiler
+
       - name: Train all 4 Iskra ONNX models & 5-seed RSI benchmark (remote!)
         run: python train_all.py
 
@@ -67,8 +71,32 @@ jobs:
           python tests/test_pragmatics_and_rsi.py
           python tests/test_server_atomicity.py
 
-      - name: Run AIM 24.0 ONNX verification & lossless weight audit
+      - name: Run AIM v24.0.1 ONNX verification & lossless weight audit
         run: python aim/audit_iskra_onnx.py --aim-dir _aim_compiler
+
+      - name: Upload trained artifacts (models, results & AIM gate)
+        uses: actions/upload-artifact@v4
+        with:
+          name: iskra-trained-artifacts
+          retention-days: 7
+          path: |
+            models/chat_pragmatics.onnx
+            models/chat_recall.onnx
+            models/chat_ner.onnx
+            models/chat_nlg.onnx
+            models/cards_index.json
+            models/pragmatics_weights.npz
+            models/recall_weights.npz
+            results/pragmatics_rsi_benchmark.json
+            results/pragmatics_replay_pool.json
+            results/pragmatics_parity_vectors.json
+            results/recall_parity_vectors.json
+            results/ner_parity_vectors.json
+            results/nlg_parity_vectors.json
+            results/aim_optimization_audit.json
+            web/aim-gate.html
+            web/aim-gate.wasm
+            web/aim-gate-meta.json
 
       - name: Assemble static GitHub Pages bundle
         run: |

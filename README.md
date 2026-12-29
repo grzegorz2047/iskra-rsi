@@ -25,14 +25,14 @@ Nie klikasz żadnych przycisków **„Popraw / Naucz”**. Zamiast tego główny
 - **`Iskra-Voice`** (`models/chat_nlg.onnx`, `112→64→(6,4,5,5)`) — kompozytor stylu (`balanced`, `concise`, `warm`, `formal`, `detailed`) z rotacją anty-powtórzeniową (fuzja `Gemm`).
 
 ## Zdalny trening i testy (GitHub Actions)
-Workflow [`.github/workflows/ci-and-pages.yml`](.github/workflows/ci-and-pages.yml) na `ubuntu-latest`:
-1. Sprawdza `aim/dgm_gate.aim` (`6/6 zgodne`) i kompiluje ją do `web/aim-gate.wasm` + `web/aim-gate.html`.
-2. Trenuje wszystkie 4 modele ONNX z fuzją `Gemm` (`python train_all.py`) i uruchamia **5-seedowy benchmark bez wycieku** (rozłączne listy zdań `train` / `val` / `blind`, wybór modelu po `val`).
-3. Uruchamia **7 pakietów testów** (parzystość ONNX WASM, parzystość silnika Python↔JS, testy Poziomów 2–6 z prawdziwą bramką `aim-gate.wasm`, testy regresji z recenzji `claude-aim`/`codex`, retriever/NER/NLG, E2E dialogu i testy HTTP) oraz audyt `aim/audit_iskra_onnx.py` (`aim_rules24`, `aim convert` `EXACT`).
-4. Publikuje kompletną aplikację serverless na GitHub Pages.
+Workflow [`.github/workflows/ci-and-pages.yml`](.github/workflows/ci-and-pages.yml) na `ubuntu-latest` (kompilator AIM przypięty do taga **`v24.0.1`**):
+1. Sprawdza `aim/dgm_gate.aim` (`6/6 zgodne`) i kompiluje ją w AIM `v24.0.1` do `web/aim-gate.wasm`, `web/aim-gate-meta.json` i `web/aim-gate.html`.
+2. Trenuje wszystkie 4 modele ONNX z fuzją `Gemm` (`python train_all.py`) i uruchamia **5-seedowy benchmark bez wycieku** (`SPLIT_VERSION = "v2.3-zero-leakage"`, rozłączne listy zdań `train` / `val` / `blind`, wybór modelu wyłącznie po `val` z zapisem `selected_seed`, `selected_val_score`, `selected_val_metrics` i `val_per_seed`).
+3. Uruchamia **7 pakietów testów** (parzystość ONNX WASM, parzystość silnika Python↔JS, testy Poziomów 2–6 z prawdziwą bramką `aim-gate.wasm`, testy regresji z recenzji `claude-aim`/`codex`, retriever/NER/NLG, E2E dialogu + kontrolę zgodności `split_version` i rozłączności `results/pragmatics_replay_pool.json` z `blind`, oraz testy HTTP) oraz audyt `aim/audit_iskra_onnx.py` (`aim_rules24`, `aim convert` `EXACT`).
+4. Publikuje kompletną aplikację serverless na GitHub Pages oraz zapisuje artefakt `iskra-trained-artifacts` (`models/*`, `results/*`, `web/aim-gate.*`).
 
 ## Uruchomienie lokalne (opcjonalne)
-> Przed uruchomieniem `aim/audit_iskra_onnx.py` lokalnie wykonaj `python train_all.py`, aby zaktualizować lokalne pliki `models/*.onnx` (pliki `server.py` podczas pracy trafiają do izolowanego `results/live/`).
+> Wersjonowane pliki `models/*` i `results/*` pochodzą ze zdalnego CI (`SPLIT_VERSION = "v2.3-zero-leakage"` z metadanymi `selected_seed`, `selected_val_metrics` i `split_version`). Po każdej lokalnej zmianie danych lub modeli uruchom `python train_all.py` przed odczytem raportów i uruchomieniem testów — `tests/test_pragmatics_and_rsi.py` wymusza zgodność `split_version` oraz brak wycieku `results/pragmatics_replay_pool.json` do `blind`. Pliki zapisywane podczas działania `server.py` trafiają do izolowanego `results/live/`.
 ```bash
 pip install -r requirements.txt
 python train_all.py

@@ -28,24 +28,54 @@ def _softmax(z: np.ndarray) -> np.ndarray:
 
 def test_zero_leakage_splits() -> None:
     from pragmatics_data import (
+        SPLIT_VERSION,
         TRAIN_TOPICS, VAL_TOPICS, BLIND_TOPICS,
         _TRAIN_ALIASES, _VAL_ALIASES, _BLIND_ALIASES,
         _TRAIN_NAMES, _VAL_NAMES, _BLIND_NAMES,
         build_split_samples,
     )
-    tr = {s["text"] for s in build_split_samples(TRAIN_TOPICS, _TRAIN_ALIASES, _TRAIN_NAMES, seed=11, multiplier=1, split="train")}
-    va = {s["text"] for s in build_split_samples(VAL_TOPICS, _VAL_ALIASES, _VAL_NAMES, seed=22, multiplier=1, split="val")}
-    bl = {s["text"] for s in build_split_samples(BLIND_TOPICS, _BLIND_ALIASES, _BLIND_NAMES, seed=33, multiplier=1, split="blind")}
-    assert not (tr & bl), f"Leakage train∩blind: {list(tr & bl)[:5]}"
-    assert not (tr & va), f"Leakage train∩val: {list(tr & va)[:5]}"
-    assert not (va & bl), f"Leakage val∩blind: {list(va & bl)[:5]}"
-    print("Zero-leakage split check PASSED (0 text overlap across train/val/blind).")
+    seeds = (11, 22, 33, 44, 55)
+    tr_all, va_all, bl_all = set(), set(), set()
+    for sd in seeds:
+        tr_all |= {s["text"] for s in build_split_samples(TRAIN_TOPICS, _TRAIN_ALIASES, _TRAIN_NAMES, seed=sd, multiplier=3, split="train")}
+        va_all |= {s["text"] for s in build_split_samples(VAL_TOPICS, _VAL_ALIASES, _VAL_NAMES, seed=sd + 1000, multiplier=2, split="val")}
+        bl_all |= {s["text"] for s in build_split_samples(BLIND_TOPICS, _BLIND_ALIASES, _BLIND_NAMES, seed=sd + 2000, multiplier=2, split="blind")}
+    assert not (tr_all & bl_all), f"Leakage train∩blind: {list(tr_all & bl_all)[:5]}"
+    assert not (tr_all & va_all), f"Leakage train∩val: {list(tr_all & va_all)[:5]}"
+    assert not (va_all & bl_all), f"Leakage val∩blind: {list(va_all & bl_all)[:5]}"
+
+    pool_path = os.path.join(ROOT, "results", "pragmatics_replay_pool.json")
+    with open(pool_path, "r", encoding="utf-8") as f:
+        pool = json.load(f)
+    assert pool.get("split_version") == SPLIT_VERSION, (
+        "Stale results/pragmatics_replay_pool.json — run 'python train_all.py' first."
+    )
+    assert pool.get("selected_seed") in seeds, f"Unexpected selected_seed in replay pool: {pool.get('selected_seed')}"
+    saved_anchors = {s["text"] for s in (pool.get("anchors") or [])}
+    saved_val = {s["text"] for s in (pool.get("val") or [])}
+    assert not (saved_anchors & bl_all), f"Leakage saved anchors∩blind: {list(saved_anchors & bl_all)[:5]}"
+    assert not (saved_val & bl_all), f"Leakage saved val∩blind: {list(saved_val & bl_all)[:5]}"
+    print(f"Zero-leakage split check PASSED (5 seeds, 0 text overlap across train/val/blind & replay pool, {SPLIT_VERSION}).")
 
 
 def test_benchmark_results() -> None:
+    from pragmatics_data import SPLIT_VERSION
     path = os.path.join(ROOT, "results", "pragmatics_rsi_benchmark.json")
     with open(path, "r", encoding="utf-8") as f:
         bm = json.load(f)
+    assert bm.get("split_version") == SPLIT_VERSION, (
+        "Stale results/pragmatics_rsi_benchmark.json — run 'python train_all.py' first."
+    )
+    seeds = bm.get("seeds", [])
+    assert bm.get("selected_seed") in seeds, f"Invalid selected_seed: {bm.get('selected_seed')}"
+    assert isinstance(bm.get("selected_val_score"), (int, float)), "Missing numeric selected_val_score"
+    svm = bm.get("selected_val_metrics")
+    assert isinstance(svm, dict) and all(k in svm for k in ("thought_acc", "safety_acc", "false_learn_rate")), (
+        f"Missing keys in selected_val_metrics: {svm}"
+    )
+    assert len(bm.get("val_per_seed", {}).get("RSI_Verified_SelfPlay", [])) == len(seeds), (
+        "val_per_seed length must match seeds length"
+    )
     m = bm["methods"]
     print("5-seed Zero-Leakage Blind Multi-Turn Benchmark:", json.dumps(m, ensure_ascii=False))
     kw = m["BL_KeywordRules"]

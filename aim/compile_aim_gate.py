@@ -9,6 +9,7 @@ Strictly fails non-zero if the AIM compiler or aim/dgm_gate.test.csv is missing
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import inspect
@@ -21,12 +22,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 AIM_CANDIDATES = [
+    ROOT / "_aim_compiler",
     Path(r"C:\Users\grzeg\Documents\TrinityXOne\aim-work-25.0-dev6"),
     Path(r"C:\Users\grzeg\Documents\TrinityXOne\aim"),
 ]
 
 
-def _pick_aim_repo() -> Path:
+def _pick_aim_repo(arg: str | None = None) -> Path:
+    if arg:
+        p = Path(arg).resolve()
+        if p.is_dir():
+            return p
+        raise FileNotFoundError(f"AIM compiler repo not found: {p}")
     for cand in AIM_CANDIDATES:
         if cand.is_dir():
             return cand
@@ -36,9 +43,18 @@ def _pick_aim_repo() -> Path:
     )
 
 
+def _read_aim_version(aim_repo: Path) -> str:
+    pyproj = aim_repo / "pyproject.toml"
+    if pyproj.is_file():
+        m = re.search(r'^\s*version\s*=\s*"([^"]+)"', pyproj.read_text(encoding="utf-8"), re.MULTILINE)
+        if m:
+            return m.group(1)
+    return "unknown"
+
+
 def _extract_embedded_wasm(html_text: str) -> tuple[bytes, dict]:
     """Extract the embedded `data` JSON object and raw WASM bytes from aim_pack_decide HTML."""
-    m = re.search(r"const\s+data\s*=\s*(\{.*?\});\s*\nfunction\s+setupUnknowns", html_text, re.DOTALL)
+    m = re.search(r"const\s+data\s*=\s*(\{.*?\});\s+function\s+setupUnknowns", html_text, re.DOTALL)
     if not m:
         raise RuntimeError("Could not locate embedded AIM data JSON inside generated aim-gate.html")
     data = json.loads(m.group(1))
@@ -61,7 +77,12 @@ def _extract_embedded_wasm(html_text: str) -> tuple[bytes, dict]:
 
 
 def main() -> None:
-    aim_repo = _pick_aim_repo()
+    ap = argparse.ArgumentParser(description="Compile aim/dgm_gate.aim into WASM & standalone page.")
+    ap.add_argument("--aim-dir", default=None, help="Path to AIM compiler repo (read-only).")
+    args = ap.parse_args()
+
+    aim_repo = _pick_aim_repo(args.aim_dir)
+    aim_version = _read_aim_version(aim_repo)
     src = ROOT / "aim" / "dgm_gate.aim"
     cases = ROOT / "aim" / "dgm_gate.test.csv"
     out_html = ROOT / "web" / "aim-gate.html"
@@ -117,13 +138,14 @@ def main() -> None:
                 pass
 
     wasm_bytes, meta_obj = _extract_embedded_wasm(html_text)
+    meta_obj["aim_version"] = aim_version
     out_html.write_text(html_text, encoding="utf-8")
     out_wasm.write_bytes(wasm_bytes)
     out_meta.write_text(json.dumps(meta_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     mode = "direct-json-layout" if supports_layout else "byte-encoded-csv"
     print(
-        f"Compiled {src.name} via {aim_repo.name} ({mode}, embedded {cases.name}) -> "
+        f"Compiled {src.name} via {aim_repo.name} (AIM {aim_version}, {mode}, embedded {cases.name}) -> "
         f"{out_html.name} ({len(html_text)} B), {out_wasm.name} ({len(wasm_bytes)} B), "
         f"{out_meta.name} (input={meta_obj['input']}, at={meta_obj['at']})"
     )

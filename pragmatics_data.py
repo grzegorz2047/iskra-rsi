@@ -23,6 +23,8 @@ from text_utils import (
     is_clear_negative,
 )
 
+SPLIT_VERSION = "v2.3-zero-leakage"
+
 # ---------------------------------------------------------------------------
 # Strictly disjoint topic / entity pools (no overlap across splits!)
 # ---------------------------------------------------------------------------
