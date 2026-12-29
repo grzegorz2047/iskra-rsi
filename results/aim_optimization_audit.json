@@ -1,0 +1,82 @@
+{
+  "aim_dir": "_aim_compiler",
+  "aim_version": "24.0.1",
+  "dgm_gate_scale": "0..255 (pick_inv_fp)",
+  "baseline_nodes": 35,
+  "gemm_fused_total_nodes": 21,
+  "nodes_saved_pct": 40.0,
+  "duplicate_weight_bytes": 0,
+  "total_raw_weight_bytes": 695724,
+  "total_rules24_bytes": 600111,
+  "total_rules24_saved_bytes": 95613,
+  "total_rules24_saved_pct": 13.7,
+  "aim_convert_ner": {
+    "exact": true,
+    "layers_ok": true,
+    "mismatches": 0,
+    "class_mismatches": 0,
+    "cases": 16,
+    "bits_saved_bytes": null
+  },
+  "multi_roundtrip": [],
+  "models": [
+    {
+      "name": "chat_pragmatics.onnx",
+      "file_bytes": 316040,
+      "baseline_nodes": 13,
+      "nodes": 8,
+      "operators": {
+        "Gemm": 5,
+        "Relu": 2,
+        "Sigmoid": 1
+      },
+      "raw_weight_bytes": 315208,
+      "rules24_bytes": 272128,
+      "rules24_saved_bytes": 43080,
+      "rules24_saved_pct": 13.7
+    },
+    {
+      "name": "chat_recall.onnx",
+      "file_bytes": 296086,
+      "baseline_nodes": 6,
+      "nodes": 4,
+      "operators": {
+        "Gemm": 2,
+        "LpNormalization": 1,
+        "Relu": 1
+      },
+      "raw_weight_bytes": 295680,
+      "rules24_bytes": 252837,
+      "rules24_saved_bytes": 42843,
+      "rules24_saved_pct": 14.5
+    },
+    {
+      "name": "chat_ner.onnx",
+      "file_bytes": 51050,
+      "baseline_nodes": 5,
+      "nodes": 3,
+      "operators": {
+        "Gemm": 2,
+        "Relu": 1
+      },
+      "raw_weight_bytes": 50708,
+      "rules24_bytes": 44585,
+      "rules24_saved_bytes": 6123,
+      "rules24_saved_pct": 12.1
+    },
+    {
+      "name": "chat_nlg.onnx",
+      "file_bytes": 34944,
+      "baseline_nodes": 11,
+      "nodes": 6,
+      "operators": {
+        "Gemm": 5,
+        "Relu": 1
+      },
+      "raw_weight_bytes": 34128,
+      "rules24_bytes": 30561,
+      "rules24_saved_bytes": 3567,
+      "rules24_saved_pct": 10.5
+    }
+  ]
+}
