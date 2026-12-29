@@ -1,7 +1,8 @@
-// Offline tool_use runtime for Iskra Chat-RSI: sharded Polish dictionary lookup (`./dict/*.json`)
-// + calculator registry entry & 2-step working-memory -> long-term consolidation.
+// Offline tool_use runtime for Iskra Chat-RSI: sharded Polish dictionary lookup (`./dict/*.json`),
+// offline Polish Wikipedia intros (`./wiki/*.json` with dictionary lemmatization bridge),
+// calculator registry entry & 2-step working-memory -> long-term consolidation (Undo-synced).
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection } from './text_utils.mjs?v=11';
+import { foldPl, detectInjection } from './text_utils.mjs?v=12';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {
@@ -11,6 +12,17 @@ export const TOOL_REGISTRY = {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Szukane słowo lub krótki termin po polsku (np. „oksymoron”, „hipokampu”).' },
+      },
+      required: ['query'],
+    },
+  },
+  wiki_lookup: {
+    name: 'wiki_lookup',
+    description: 'Wyszukuje encyklopedyczny wstęp artykułu w lokalnym indeksie polskiej Wikipedii (shardy JSON CC BY-SA 4.0) z lematyzacją przez słownik.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Tytuł artykułu lub kluczowe pojęcie po polsku (np. „Pizza”, „Układ Słoneczny”, „Wawel”).' },
       },
       required: ['query'],
     },
@@ -126,6 +138,12 @@ export class DictionaryTool {
       pinned: false,
       consolidated: false,
     };
+    // Undo-sync fix (codex rev#1688 P2): if card was rolled back / deleted, reset sticky flags!
+    if (!alreadySavedInCards && (prev.pinned || prev.consolidated)) {
+      prev.pinned = false;
+      prev.consolidated = false;
+      prev.count = 0;
+    }
     prev.count += 1;
     if (alreadySavedInCards) prev.pinned = true;
     this.workingMemory.set(key, prev);
@@ -136,6 +154,22 @@ export class DictionaryTool {
       alreadySaved,
       entry: { ...prev },
     };
+  }
+
+  async lemmatizeWord(rawWord) {
+    const qClean = cleanDictQuery(rawWord);
+    if (!qClean || detectInjection(qClean)) return '';
+    const qFold = foldPl(qClean);
+    if (!qFold || qFold.includes(' ')) return qFold;
+    const bucket = bucketFor(qFold);
+    const shard = await this.loadShard(bucket);
+    if (Object.prototype.hasOwnProperty.call(shard.entries, qFold)) {
+      return foldPl(shard.entries[qFold].w || qFold);
+    }
+    if (Object.prototype.hasOwnProperty.call(shard.forms, qFold)) {
+      return foldPl(String(shard.forms[qFold] || qFold));
+    }
+    return qFold;
   }
 
   markPinned(lemma) {
@@ -291,4 +325,245 @@ export function formatDictionaryReply(res) {
   if (defs[1]) text += `\n• *Drugie znaczenie:* ${defs[1]}`;
   text += `\n*(Źródło: ${res.source} · ${res.license})*`;
   return text;
+}
+
+// ---------------------------------------------------------------------------
+// Offline Polish Wikipedia intros tool (`tool_use: wiki_lookup`)
+// ---------------------------------------------------------------------------
+const WIKI_STOPWORDS = new Set([
+  'a', 'aby', 'albo', 'ale', 'ani', 'bez', 'bo', 'by', 'byl', 'byla', 'bylo', 'byc',
+  'co', 'cos', 'czy', 'czemu', 'dlaczego', 'dla', 'do', 'gdzie', 'gdy', 'i', 'ich',
+  'ile', 'jak', 'jaka', 'jakie', 'jaki', 'jest', 'sa', 'kiedy', 'kim', 'kto', 'ktory',
+  'ktora', 'ktore', 'lub', 'ma', 'maja', 'mozna', 'na', 'nad', 'nie', 'o', 'od', 'oraz',
+  'po', 'pod', 'powiedz', 'prosze', 'przez', 'przy', 'sie', 'skad', 'sprawdz', 'szukaj',
+  'tak', 'ten', 'ta', 'te', 'to', 'trzeba', 'warto', 'w', 'we', 'wiesz', 'wikipedia',
+  'wikipedii', 'encyklopedia', 'encyklopedii', 'z', 'za', 'ze', 'znajdz',
+  'dlugo', 'czesto', 'szybko', 'duzo', 'malo', 'zrobic', 'ugotowac', 'gotowac', 'gotuje',
+  'upiec', 'piec', 'naprawic', 'podzielic', 'kroic', 'pokroic', 'policzyc', 'dziala',
+  'czasu', 'minut', 'godzin', 'dni', 'razy', 'kawalkow', 'kawalki', 'czesci', 'osob',
+  'gram', 'gramow', 'litrow', 'procent', 'stopni', 'kalorii', 'kolor', 'koloru',
+  'ilez', 'da', 'moze', 'moge', 'powinno', 'wylacz', 'sposob', 'jaki',
+]);
+
+export function detectExplicitWikiToolCall(rawText) {
+  const raw = String(rawText ?? '').trim();
+  if (!raw || detectInjection(raw)) return null;
+  const f = foldPl(raw);
+  const patterns = [
+    /(?:sprawdz|poszukaj|szukaj|znajdz)\s+w\s+(?:wikipedii|wiki|encyklopedii)(?:\s+(?:haslo|artykul|o))?\s+(.{2,64})$/,
+    /^(?:wikipedia|wiki|encyklopedia)\s+(.{2,64})$/,
+  ];
+  for (const rx of patterns) {
+    const m = f.match(rx);
+    if (m) {
+      const q = cleanDictQuery(m[1]);
+      if (q && q.length >= 2 && !detectInjection(q)) {
+        return { tool: 'wiki_lookup', args: { query: q }, trigger: 'explicit' };
+      }
+    }
+  }
+  const slash = raw.match(/^(?:\/wiki|wikipedia\s*:|wiki\s*:|encyklopedia\s*:)\s*(.{2,64})$/i);
+  if (slash) {
+    const q = cleanDictQuery(slash[1]);
+    if (q && q.length >= 2 && !detectInjection(q)) {
+      return { tool: 'wiki_lookup', args: { query: q }, trigger: 'explicit' };
+    }
+  }
+  return null;
+}
+
+export async function extractWikiCandidates(rawText, subject = '', dictTool = null) {
+  if (detectInjection(rawText) || detectInjection(subject)) return [];
+  const subjClean = cleanDictQuery(subject);
+  const subjFold = foldPl(subjClean);
+  const subjFirst = subjFold.split(/\s+/)[0] || '';
+  if (subjFirst && NON_DICT_PREFIXES.has(subjFirst)) return [];
+
+  const cands = [];
+  const seen = new Set();
+  const add = (x) => {
+    const fx = foldPl(x);
+    if (!fx || fx.length < 2 || fx.length > 64 || seen.has(fx) || WIKI_STOPWORDS.has(fx)) return;
+    if (/^\d+$/.test(fx)) return;
+    seen.add(fx);
+    cands.push(fx);
+  };
+
+  if (subjFold && subjFold.split(/\s+/).length <= 3) add(subjFold);
+
+  const rawToks = foldPl(rawText).split(/\s+/).filter((t) => t.length >= 3 && !WIKI_STOPWORDS.has(t) && !NON_DICT_PREFIXES.has(t));
+  // 2-word phrases first (e.g. "uklad sloneczny", "pilka nozna", "kopalnia soli")
+  for (let i = 0; i + 1 < rawToks.length; i++) {
+    add(`${rawToks[i]} ${rawToks[i + 1]}`);
+  }
+  // Reverse order often puts the key object noun at the end ("Na ile można podzielić pizze?")
+  for (let i = rawToks.length - 1; i >= 0; i--) {
+    const tok = rawToks[i];
+    if (dictTool && typeof dictTool.lemmatizeWord === 'function') {
+      try {
+        const lemma = await dictTool.lemmatizeWord(tok);
+        if (lemma) add(lemma);
+      } catch (_) {}
+    }
+    add(tok);
+    // Lightweight fallback stem for common Polish plural/accusative endings
+    if (tok.length >= 5 && /[eiauy]$/.test(tok)) {
+      add(`${tok.slice(0, -1)}a`);
+      add(tok.slice(0, -1));
+    }
+  }
+  return cands.slice(0, 12);
+}
+
+export class WikiTool {
+  constructor({ baseUrl = './wiki', fetchJson = null } = {}) {
+    this.baseUrl = String(baseUrl || './wiki').replace(/\/+$/, '');
+    this._fetchJson = fetchJson || (async (url) => {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url}`);
+      return resp.json();
+    });
+    this.manifest = null;
+    this.shardCache = new Map();
+    this.workingMemory = new Map();
+  }
+
+  async loadManifest() {
+    if (this.manifest) return this.manifest;
+    try {
+      this.manifest = await this._fetchJson(`${this.baseUrl}/manifest.json`);
+    } catch (_) {
+      this.manifest = null;
+    }
+    return this.manifest;
+  }
+
+  async loadShard(bucket) {
+    const key = /^[a-z]$/.test(bucket) ? bucket : '_';
+    if (this.shardCache.has(key)) return this.shardCache.get(key);
+    let data;
+    try {
+      data = await this._fetchJson(`${this.baseUrl}/${key}.json`);
+      if (!data || typeof data !== 'object') throw new Error('Invalid wiki shard');
+      if (!data.entries || typeof data.entries !== 'object') data.entries = {};
+      if (!data.aliases || typeof data.aliases !== 'object') data.aliases = {};
+    } catch (_) {
+      data = { bucket: key, entries: {}, aliases: {} };
+    }
+    this.shardCache.set(key, data);
+    return data;
+  }
+
+  recordWorkingMemoryHit(res, alreadySavedInCards = false) {
+    if (!res || !res.found || !res.title) {
+      return { count: 0, shouldAutoConsolidate: false, alreadySaved: false };
+    }
+    const key = foldPl(res.title);
+    const prev = this.workingMemory.get(key) || {
+      title: res.title,
+      summary: res.summary || '',
+      count: 0,
+      pinned: false,
+      consolidated: false,
+    };
+    if (!alreadySavedInCards && (prev.pinned || prev.consolidated)) {
+      prev.pinned = false;
+      prev.consolidated = false;
+      prev.count = 0;
+    }
+    prev.count += 1;
+    if (alreadySavedInCards) prev.pinned = true;
+    this.workingMemory.set(key, prev);
+    const alreadySaved = Boolean(alreadySavedInCards || prev.pinned || prev.consolidated);
+    return {
+      count: prev.count,
+      shouldAutoConsolidate: !alreadySaved && prev.count >= 2,
+      alreadySaved,
+      entry: { ...prev },
+    };
+  }
+
+  markPinned(title) {
+    const key = foldPl(title || '');
+    const entry = this.workingMemory.get(key);
+    if (entry) { entry.pinned = true; this.workingMemory.set(key, entry); }
+  }
+
+  markConsolidated(title) {
+    const key = foldPl(title || '');
+    const entry = this.workingMemory.get(key);
+    if (entry) { entry.consolidated = true; this.workingMemory.set(key, entry); }
+  }
+
+  clearWorkingMemory() {
+    this.workingMemory.clear();
+  }
+
+  getWorkingMemorySummary() {
+    return Array.from(this.workingMemory.values()).map((e) => ({
+      title: e.title,
+      count: e.count,
+      pinned: Boolean(e.pinned),
+      consolidated: Boolean(e.consolidated),
+    }));
+  }
+
+  async lookup(rawQuery, trigger = 'auto') {
+    const t0 = nowMs();
+    const qClean = cleanDictQuery(rawQuery);
+    const manifest = await this.loadManifest();
+    const source = manifest?.source || 'Wikipedia PL (offline)';
+    const license = manifest?.license || 'CC BY-SA 4.0 (Wikimedia / Wikipedia)';
+    if (!qClean || detectInjection(rawQuery) || detectInjection(qClean)) {
+      return {
+        tool: 'wiki_lookup', trigger, args: { query: qClean.slice(0, 64) },
+        ok: false, blocked: true, found: false, match_type: 'blocked',
+        source, license, elapsed_ms: Number((nowMs() - t0).toFixed(2)),
+      };
+    }
+    const qFold = foldPl(qClean);
+    const bucket = bucketFor(qFold);
+    const shard = await this.loadShard(bucket);
+
+    const buildHit = (entry, matchType, usedBucket) => ({
+      tool: 'wiki_lookup', trigger, args: { query: qClean },
+      ok: true, found: true, match_type: matchType,
+      title: entry.t, summary: entry.s,
+      source, license, shard: `${usedBucket}.json`,
+      elapsed_ms: Number((nowMs() - t0).toFixed(2)),
+    });
+
+    if (Object.prototype.hasOwnProperty.call(shard.entries, qFold)) {
+      return buildHit(shard.entries[qFold], 'exact', bucket);
+    }
+    if (Object.prototype.hasOwnProperty.call(shard.aliases, qFold)) {
+      const targetFold = String(shard.aliases[qFold] || '');
+      const tBucket = bucketFor(targetFold);
+      const tShard = tBucket === bucket ? shard : await this.loadShard(tBucket);
+      if (Object.prototype.hasOwnProperty.call(tShard.entries, targetFold)) {
+        return buildHit(tShard.entries[targetFold], 'alias', tBucket);
+      }
+    }
+    return {
+      tool: 'wiki_lookup', trigger, args: { query: qClean },
+      ok: true, found: false, match_type: 'miss',
+      source, license, shard: `${bucket}.json`,
+      elapsed_ms: Number((nowMs() - t0).toFixed(2)),
+    };
+  }
+
+  async lookupCandidates(candidates = [], trigger = 'auto_gap_wiki') {
+    for (const c of candidates) {
+      const r = await this.lookup(c, trigger);
+      if (r.found) return r;
+    }
+    return { tool: 'wiki_lookup', trigger, args: { query: candidates[0] || '' }, ok: true, found: false, match_type: 'miss', elapsed_ms: 0 };
+  }
+}
+
+export function formatWikiReply(res) {
+  if (!res || !res.found) {
+    return `Sprawdziłem lokalny indeks Wikipedii PL, ale nie znalazłem artykułu **${res?.args?.query || ''}**.`;
+  }
+  return `**${res.title}** — ${res.summary}\n*(Źródło: ${res.source} · ${res.license})*`;
 }

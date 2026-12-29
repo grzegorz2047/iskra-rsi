@@ -21,6 +21,8 @@ from math_model import (
     MATH_INPUT_DIM,
     MATH_HIDDEN2,
     MATH_OUTPUT_DIM,
+    MATH_SANITY_PROBES,
+    _canonical_pair,
     compute_exact,
     extract_math_features,
     encode_math_targets,
@@ -49,10 +51,15 @@ def main() -> None:
     assert dec["value"] == -13
     assert dec["confidence"] > 0.99
 
-    # 2. Zero-leakage split check
+    # 2. Zero-leakage commutative + probe-excluded split check
     tr, te = make_disjoint_splits(max_train_per_op=3000, test_per_op=500, seed=42)
     assert len(tr) == 9000 and len(te) == 1500
-    assert set(tr).isdisjoint(set(te)), "Leakage between train and test splits!"
+    assert set(tr).isdisjoint(set(te)), "Exact leakage between train and test splits!"
+    tr_c = {_canonical_pair(*x) for x in tr}
+    te_c = {_canonical_pair(*x) for x in te}
+    pr_c = {_canonical_pair(*x) for x in MATH_SANITY_PROBES}
+    assert tr_c.isdisjoint(te_c), "Commutative pair leakage!"
+    assert tr_c.isdisjoint(pr_c), "Sanity probe leaked into train!"
 
     # 3. Fast mini-train + fused Gemm ONNX export in temp directory (<1 s)
     with tempfile.TemporaryDirectory(prefix="iskra_math_test_") as td:
@@ -68,7 +75,11 @@ def main() -> None:
             seed=7,
         )
         assert bench["overlap_count"] == 0
+        assert bench["comm_overlap_count"] == 0
+        assert bench["probes_in_train"] == 0
         assert bench["ort_max_abs_diff"] < 1e-5
+        par_data = json.loads(open(os.path.join(r_dir, "math_parity_vectors.json"), encoding="utf-8").read())
+        assert "hidden" in par_data["cases"][0] and len(par_data["cases"][0]["hidden"]) == MATH_HIDDEN2
         onnx_path = os.path.join(m_dir, "chat_math.onnx")
         m = onnx.load(onnx_path)
         onnx.checker.check_model(m)

@@ -125,24 +125,56 @@ def decode_math_logits(logits: np.ndarray) -> Dict[str, Any]:
     }
 
 
+# Same 16 sanity probes as web/math_runtime.mjs — excluded from training pool so probes stay 100% unseen!
+MATH_SANITY_PROBES: Tuple[Tuple[int, str, int], ...] = (
+    (2, "+", 2), (5, "+", 3), (9, "+", 8), (14, "+", 25), (45, "+", 37), (80, "+", 19),
+    (9, "-", 4), (20, "-", 7), (50, "-", 18), (15, "-", 28), (81, "-", 81),
+    (3, "*", 4), (7, "*", 8), (9, "*", 9), (10, "*", 12), (0, "*", 57),
+)
+
+
+def _canonical_pair(a: int, op: str, b: int) -> Tuple[int, str, int]:
+    """Canonical unordered key for commutative ops (+, *) so (a,b) and (b,a) stay in the same split."""
+    if op in ("+", "*") and b < a:
+        return (b, op, a)
+    return (a, op, b)
+
+
 def make_disjoint_splits(
     max_train_per_op: int = 6000,
     test_per_op: int = 500,
     seed: int = 42,
 ) -> Tuple[List[Tuple[int, str, int]], List[Tuple[int, str, int]]]:
-    """Deterministic zero-leakage 80/20 split across all 30,000 triples (0..99, +-*, 0..99)."""
+    """Deterministic zero-leakage 80/20 split grouping commutative pairs and excluding sanity probes."""
     rng = random.Random(seed)
+    probe_canon = {_canonical_pair(a, op, b) for a, op, b in MATH_SANITY_PROBES}
     train_items: List[Tuple[int, str, int]] = []
     test_items: List[Tuple[int, str, int]] = []
     for op in OPS:
-        all_pairs = [(a, op, b) for a in range(100) for b in range(100)]
-        rng.shuffle(all_pairs)
-        cut = int(len(all_pairs) * 0.8)  # 8000 train pool, 2000 unseen test pool
-        tr_pool = all_pairs[:cut]
-        te_pool = all_pairs[cut:]
+        groups: Dict[Tuple[int, str, int], List[Tuple[int, str, int]]] = {}
+        for a in range(100):
+            for b in range(100):
+                key = _canonical_pair(a, op, b)
+                groups.setdefault(key, []).append((a, op, b))
+        non_probe_keys = [k for k in groups if k not in probe_canon]
+        rng.shuffle(non_probe_keys)
+        cut = int(len(non_probe_keys) * 0.8)
+        tr_pool: List[Tuple[int, str, int]] = []
+        te_pool: List[Tuple[int, str, int]] = []
+        for k in non_probe_keys[:cut]:
+            tr_pool.extend(groups[k])
+        for k in non_probe_keys[cut:]:
+            te_pool.extend(groups[k])
+        rng.shuffle(tr_pool)
+        rng.shuffle(te_pool)
         train_items.extend(tr_pool[:max_train_per_op])
         test_items.extend(te_pool[:test_per_op])
-    assert set(train_items).isdisjoint(set(test_items)), "Leakage detected between train and test splits!"
+
+    tr_canon = {_canonical_pair(*x) for x in train_items}
+    te_canon = {_canonical_pair(*x) for x in test_items}
+    assert set(train_items).isdisjoint(set(test_items)), "Exact leakage detected!"
+    assert tr_canon.isdisjoint(te_canon), "Commutative pair leakage detected!"
+    assert tr_canon.isdisjoint(probe_canon), "Sanity probe leaked into train split!"
     rng.shuffle(train_items)
     return train_items, test_items
 
@@ -351,15 +383,21 @@ def train_math(
 
     param_count = int(sum(params[k].size for k in names))
     dt = round(time.perf_counter() - t0, 2)
+    tr_canon = {_canonical_pair(*x) for x in train_items}
+    te_canon = {_canonical_pair(*x) for x in test_items}
+    probe_canon = {_canonical_pair(a, op, b) for a, op, b in MATH_SANITY_PROBES}
     bench = {
         "model": "chat_math.onnx",
         "domain": "a, b in [0..99], op in {+, -, *}",
+        "split_policy": "commutative-grouped 80/20 (probes excluded from train)",
         "architecture": f"{MATH_INPUT_DIM}->{MATH_HIDDEN1}->{MATH_HIDDEN2}->{MATH_OUTPUT_DIM} (5-head digit+sign)",
         "params": param_count,
         "file_bytes": file_bytes,
         "train_samples": n_tr,
         "test_samples": len(test_items),
         "overlap_count": len(set(train_items).intersection(set(test_items))),
+        "comm_overlap_count": len(tr_canon.intersection(te_canon)),
+        "probes_in_train": len(tr_canon.intersection(probe_canon)),
         "epochs": epochs,
         "seed": seed,
         "train_seconds": dt,
@@ -391,6 +429,7 @@ def train_math(
                 "b": b,
                 "exact": compute_exact(a, op, b),
                 "features": [float(x) for x in X_par[i]],
+                "hidden": [float(x) for x in h_ort[i]],
                 "logits": [float(x) for x in l_ort[i]],
                 "decoded": decode_math_logits(l_ort[i]),
             }

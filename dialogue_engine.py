@@ -142,14 +142,27 @@ def _looks_like_smalltalk_short(text: str) -> bool:
     }
 
 
+def _is_open_practical_question(text: str) -> bool:
+    f = fold_pl(text)
+    if not f:
+        return False
+    return bool(re.search(
+        r"\b(?:na\s+ile|jak\s+(?:dlugo|czesto|szybko|duzo|malo|mozna|zrobic|ugotowac|upiec|naprawic|podzielic|policzyc|wykonac|dziala|robic|czyscic|usunac|zainstalowac|uruchomic)|dlaczego|czemu|po\s+co|w\s+jaki\s+sposob|czy\s+(?:mozna|da\s+sie|trzeba|warto|powinno\s+sie)|ile\s+(?:czasu|minut|godzin|dni|razy|kawalkow|czesci|osob|gram|gramow|litrow|procent|stopni|kalorii|zl|zlotych))\b",
+        f,
+    ))
+
+
 def _has_memory_query_cue(text: str) -> bool:
     f = fold_pl(text)
     if re.match(r"^co(?:\s+(?:juz|teraz|obecnie))?\s+wiesz$", f):
+        return True
+    if re.match(r"^(?:jak\s+mam\s+na\s+imie|jak\s+sie\s+nazywam|kim\s+jestem|skad\s+jestem|skad\s+pochodze|jaki\s+mam\s+zawod|czym\s+sie\s+zajmuje|jakie\s+mam\s+hobby)(?:\s+(?:powiedz|przypomnij|wiesz|pamietasz))?$", f):
         return True
     return any(p in f for p in (
         "co o mnie wiesz", "co pamietasz", "czego sie nauczyles", "czego sie nauczylas",
         "pokaz moj profil", "moj profil", "jakie fakty zapamietales", "co masz w pamieci",
         "jakie aliasy", "lista kart", "przypomnij mi moje dane", "pamietasz jak mam na imie",
+        "jak mam na imie", "jak sie nazywam",
         "skad pochodze", "czym sie zajmuje", "jakie mam zainteresowania",
         "jaka masz wiedze", "jaka wiedze posiadasz", "jaka wiedze masz",
         "co masz w bazie wiedzy", "co jest w bazie wiedzy", "pokaz baze wiedzy",
@@ -196,7 +209,7 @@ def _build_memory_summary(state: Dict[str, Any]) -> str:
     formulas = state.get("learned_formulas") or []
 
     lines = ["Oto co aktualnie pamiętam:"]
-    lines.append("• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA), lokalny słownik definicji (`tool_use: dictionary_lookup`) oraz kalkulator i wzory RSI (`tool_use: calculator`).")
+    lines.append("• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA), lokalny słownik definicji (`tool_use: dictionary_lookup`), indeks wstępów Wikipedii PL (`tool_use: wiki_lookup`) oraz kalkulator i wzory RSI (`tool_use: calculator`).")
     lines.append(f"• **Twój profil:** {', '.join(pf_bits) if pf_bits else 'jeszcze pusty'}.")
     lines.append(f"• **Styl odpowiedzi:** {style_pl}.")
     if aliases:
@@ -388,11 +401,37 @@ def resolve_turn(
         if is_q or is_st or is_refusal:
             # User changed topic, thanked, or refused -> clear gap and proceed normally without learning!
             st["pending_gap"] = None
-        elif has_meaningful_content(text) and not has_ner and action != "NO_LEARN" and (thought == "ANSWER_BOT_GAP" or (thought == "TEACH_FACT_OR_DEF" and thought_prob >= 0.45)):
+        elif has_meaningful_content(text) and not has_ner and action != "NO_LEARN" and (thought == "ANSWER_BOT_GAP" or (thought == "TEACH_FACT_OR_DEF" and thought_prob >= 0.45) or (bool(pending_gap.get("open_q")) and len(text.strip().split()) >= 2)):
             pq = str(pending_gap.get("question", ""))
+            is_open_gap = bool(pending_gap.get("open_q"))
             st["pending_gap"] = None
-            meta = extract_fact_anchors_and_title(text, pending_question=pq, is_correction=False)
-            cid = _card_id_from_subject(meta["subject"])
+            ft = fold_pl(text)
+            if is_open_gap and pq:
+                clean_q = re.sub(r"[?!.]+$", "", pq.strip()).strip()
+                ans = text.strip()
+                if ans and ans[-1] not in ".!?":
+                    ans += "."
+                if ans:
+                    ans = ans[0].upper() + ans[1:]
+                title = clean_q if len(clean_q) <= 60 else (clean_q[:57].rstrip() + "...")
+                q_toks = [w for w in fold_pl(clean_q).split() if len(w) >= 4 and w not in ("jest", "mozna", "ile", "jak", "dlugo", "dlaczego", "czemu", "trzeba", "czy")]
+                subj_kw = " ".join(q_toks[:3])
+                anchors = [clean_q]
+                if subj_kw:
+                    anchors.append(subj_kw)
+                pg_subj = str(pending_gap.get("subject", ""))
+                if pg_subj and fold_pl(pg_subj) != fold_pl(clean_q):
+                    anchors.append(pg_subj)
+                meta = {
+                    "title": (title[0].upper() + title[1:]) if title else "Nowa odpowiedź",
+                    "subject": clean_q,
+                    "reply": ans,
+                    "anchors": anchors,
+                }
+                cid = _card_id_from_subject(clean_q)
+            else:
+                meta = extract_fact_anchors_and_title(text, pending_question=pq, is_correction=False)
+                cid = _card_id_from_subject(meta["subject"])
             card_data = {
                 "id": cid,
                 "title": meta["title"],
@@ -401,11 +440,18 @@ def resolve_turn(
                 "citation": cid,
                 "created_from": "answer_bot_gap",
             }
-            ft = fold_pl(text)
             subj_parts = fold_pl(str(pending_gap.get("subject", ""))).split()
             subj_stem = subj_parts[0][:5] if subj_parts else ""
+            q_stems = {w[:4] for w in fold_pl(pq).split() if len(w) >= 4}
+            ans_shares_stem = any(w[:4] in q_stems for w in ft.split() if len(w) >= 4)
+            is_open_answer = is_open_gap and len(text.strip().split()) >= 2 and (
+                bool(re.search(r"\d", text))
+                or ans_shares_stem
+                or bool(re.match(r"^(?:zwykle|najczesciej|okolo|ok|mozna|dzieli|gotuje|trwa|wynosi|potrzeba|nalezy|warto|zeby|bo|poniewaz|gdyz)\b", ft))
+            )
             is_def = (
                 has_explicit_teach_marker(text)
+                or is_open_answer
                 or bool(re.match(r"^(?:to|jest to|sa to|oznacza|taki|taka|takie|rodzaj|gatunek|nazwa|system|narzedzie|program|aplikacja|urzadzenie|roslina|zwierze|ptak|ryba|drzewo|grzyb|ser|potrawa|gra|sport|miasto|wies|rzeka|gora|osoba|czlowiek)\b", ft))
                 or bool(subj_stem and ft.startswith(subj_stem))
             )
@@ -688,7 +734,8 @@ def resolve_turn(
     # KB_MISS -> honest admission + open pending_gap so the NEXT user message teaches naturally!
     if _looks_like_question(text) or thought == "ASK_KNOWLEDGE":
         subj = extract_subject_from_question(text)
-        st["pending_gap"] = {"question": text, "subject": subj, "age": 0}
+        open_q = _is_open_practical_question(text)
+        st["pending_gap"] = {"question": text, "subject": subj, "age": 0, "open_q": open_q}
         t = _make_toast(
             "gap",
             "Luka wiedzy — czekam na odpowiedź",
@@ -698,10 +745,15 @@ def resolve_turn(
             False,
         )
         label = f" o **{subj}**" if subj else ""
+        reply_text = (
+            "Nie mam jeszcze tej odpowiedzi w swojej bazie — napisz proszę w jednym zdaniu, jaka powinna być odpowiedź, a zapamiętam ją na przyszłość."
+            if open_q
+            else f"Jeszcze nie wiem{label} — napisz proszę w jednym zdaniu, co to jest lub jak powinno brzmieć, a zapamiętam automatycznie."
+        )
         return _finish(
             "KB_MISS",
             "BOT_ASKED_GAP",
-            f"Jeszcze nie wiem{label} — napisz proszę w jednym zdaniu, co to jest lub jak powinno brzmieć, a zapamiętam automatycznie.",
+            reply_text,
             t,
             "KB_MISS",
         )

@@ -14,7 +14,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=11';
+} from './text_utils.mjs?v=12';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -110,13 +110,21 @@ function looksLikeSmalltalkShort(text) {
   ]).has(foldPl(text));
 }
 
+function isOpenPracticalQuestion(text) {
+  const f = foldPl(text);
+  if (!f) return false;
+  return /\b(?:na\s+ile|jak\s+(?:dlugo|czesto|szybko|duzo|malo|mozna|zrobic|ugotowac|upiec|naprawic|podzielic|policzyc|wykonac|dziala|robic|czyscic|usunac|zainstalowac|uruchomic)|dlaczego|czemu|po\s+co|w\s+jaki\s+sposob|czy\s+(?:mozna|da\s+sie|trzeba|warto|powinno\s+sie)|ile\s+(?:czasu|minut|godzin|dni|razy|kawalkow|czesci|osob|gram|gramow|litrow|procent|stopni|kalorii|zl|zlotych))\b/.test(f);
+}
+
 function hasMemoryQueryCue(text) {
   const f = foldPl(text);
   if (/^co(?:\s+(?:juz|teraz|obecnie))?\s+wiesz$/.test(f)) return true;
+  if (/^(?:jak\s+mam\s+na\s+imie|jak\s+sie\s+nazywam|kim\s+jestem|skad\s+jestem|skad\s+pochodze|jaki\s+mam\s+zawod|czym\s+sie\s+zajmuje|jakie\s+mam\s+hobby)(?:\s+(?:powiedz|przypomnij|wiesz|pamietasz))?$/.test(f)) return true;
   return [
     'co o mnie wiesz', 'co pamietasz', 'czego sie nauczyles', 'czego sie nauczylas',
     'pokaz moj profil', 'moj profil', 'jakie fakty zapamietales', 'co masz w pamieci',
     'jakie aliasy', 'lista kart', 'przypomnij mi moje dane', 'pamietasz jak mam na imie',
+    'jak mam na imie', 'jak sie nazywam',
     'skad pochodze', 'czym sie zajmuje', 'jakie mam zainteresowania',
     'jaka masz wiedze', 'jaka wiedze posiadasz', 'jaka wiedze masz',
     'co masz w bazie wiedzy', 'co jest w bazie wiedzy', 'pokaz baze wiedzy',
@@ -151,7 +159,7 @@ function buildMemorySummary(state) {
   const formulas = state.learned_formulas || [];
 
   const lines = ['Oto co aktualnie pamiętam:'];
-  lines.push('• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA), lokalny słownik definicji (`tool_use: dictionary_lookup`) oraz kalkulator i wzory RSI (`tool_use: calculator`).');
+  lines.push('• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA), lokalny słownik definicji (`tool_use: dictionary_lookup`), indeks wstępów Wikipedii PL (`tool_use: wiki_lookup`) oraz kalkulator i wzory RSI (`tool_use: calculator`).');
   lines.push(`• **Twój profil:** ${bits.length ? bits.join(', ') : 'jeszcze pusty'}.`);
   lines.push(`• **Styl odpowiedzi:** ${stylePl}.`);
   if (aliases.length) {
@@ -314,15 +322,41 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     const isRefusal = looksLikeNonFactOrRefusal(text);
     if (isQ || isSt || isRefusal) {
       st.pending_gap = null;
-    } else if (hasMeaningfulContent(text) && !hasNer && action !== 'NO_LEARN' && (thought === 'ANSWER_BOT_GAP' || (thought === 'TEACH_FACT_OR_DEF' && thoughtProb >= 0.45))) {
+    } else if (hasMeaningfulContent(text) && !hasNer && action !== 'NO_LEARN' && (thought === 'ANSWER_BOT_GAP' || (thought === 'TEACH_FACT_OR_DEF' && thoughtProb >= 0.45) || (Boolean(pendingGap.open_q) && text.trim().split(/\s+/).length >= 2))) {
       const pq = String(pendingGap.question || '');
+      const isOpenGap = Boolean(pendingGap.open_q);
       st.pending_gap = null;
-      const meta = extractFactAnchorsAndTitle(text, pq, false);
-      const cid = cardIdFromSubject(meta.subject);
-      const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'answer_bot_gap' };
       const ft = foldPl(text);
+      let meta;
+      let cid;
+      if (isOpenGap && pq) {
+        const cleanQ = pq.trim().replace(/[?!.]+$/, '').trim();
+        let ans = text.trim();
+        if (ans && !'.!?'.includes(ans[ans.length - 1])) ans += '.';
+        if (ans) ans = ans[0].toUpperCase() + ans.slice(1);
+        const title = cleanQ.length <= 60 ? cleanQ : `${cleanQ.slice(0, 57).trimEnd()}...`;
+        const qToks = foldPl(cleanQ).split(' ').filter((w) => w.length >= 4 && !['jest', 'mozna', 'ile', 'jak', 'dlugo', 'dlaczego', 'czemu', 'trzeba', 'czy'].includes(w));
+        const subjKw = qToks.slice(0, 3).join(' ');
+        const anchors = [cleanQ];
+        if (subjKw) anchors.push(subjKw);
+        if (pendingGap.subject && foldPl(pendingGap.subject) !== foldPl(cleanQ)) anchors.push(pendingGap.subject);
+        meta = { title: title ? title[0].toUpperCase() + title.slice(1) : 'Nowa odpowiedź', subject: cleanQ, reply: ans, anchors };
+        cid = cardIdFromSubject(cleanQ);
+      } else {
+        meta = extractFactAnchorsAndTitle(text, pq, false);
+        cid = cardIdFromSubject(meta.subject);
+      }
+      const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'answer_bot_gap' };
       const subjStem = (foldPl(pendingGap.subject || '').split(' ')[0] || '').slice(0, 5);
+      const qStems = new Set(foldPl(pq).split(' ').filter((w) => w.length >= 4).map((w) => w.slice(0, 4)));
+      const ansSharesStem = ft.split(' ').some((w) => w.length >= 4 && qStems.has(w.slice(0, 4)));
+      const isOpenAnswer = isOpenGap && text.trim().split(/\s+/).length >= 2 && (
+        /\d/.test(text)
+        || ansSharesStem
+        || /^(?:zwykle|najczesciej|okolo|ok|mozna|dzieli|gotuje|trwa|wynosi|potrzeba|nalezy|warto|zeby|bo|poniewaz|gdyz)\b/.test(ft)
+      );
       const isDef = hasExplicitTeachMarker(text)
+        || isOpenAnswer
         || /^(?:to|jest to|sa to|oznacza|taki|taka|takie|rodzaj|gatunek|nazwa|system|narzedzie|program|aplikacja|urzadzenie|roslina|zwierze|ptak|ryba|drzewo|grzyb|ser|potrawa|gra|sport|miasto|wies|rzeka|gora|osoba|czlowiek)\b/.test(ft)
         || Boolean(subjStem && ft.startsWith(subjStem));
       if (!isDef) {
@@ -524,12 +558,16 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
 
   if (looksLikeQuestion(text) || thought === 'ASK_KNOWLEDGE') {
     const subj = extractSubjectFromQuestion(text);
-    st.pending_gap = { question: text, subject: subj, age: 0 };
+    const openQ = isOpenPracticalQuestion(text);
+    st.pending_gap = { question: text, subject: subj, age: 0, open_q: openQ };
     const label = subj ? ` o **${subj}**` : '';
+    const replyText = openQ
+      ? 'Nie mam jeszcze tej odpowiedzi w swojej bazie — napisz proszę w jednym zdaniu, jaka powinna być odpowiedź, a zapamiętam ją na przyszłość.'
+      : `Jeszcze nie wiem${label} — napisz proszę w jednym zdaniu, co to jest lub jak powinno brzmieć, a zapamiętam automatycznie.`;
     return finish(
       'KB_MISS',
       'BOT_ASKED_GAP',
-      `Jeszcze nie wiem${label} — napisz proszę w jednym zdaniu, co to jest lub jak powinno brzmieć, a zapamiętam automatycznie.`,
+      replyText,
       makeToast('gap', 'Luka wiedzy — czekam na odpowiedź', 'Twoja następna naturalna odpowiedź nauczy mnie tego faktu.', 'ASK_KNOWLEDGE', Math.max(thoughtProb, 0.70), false),
       'KB_MISS',
     );

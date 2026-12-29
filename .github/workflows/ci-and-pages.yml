@@ -50,7 +50,7 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Install Python dependencies
-        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt safetensors
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt safetensors pyarrow
 
       - name: Run AIM unit tests for aim/dgm_gate.aim
         run: python _aim_compiler/aim.py test aim/dgm_gate.aim aim/dgm_gate.test.csv
@@ -61,7 +61,7 @@ jobs:
       - name: Train all 5 Iskra ONNX models & 5-seed RSI benchmark (remote!)
         run: python train_all.py
 
-      - name: Run all 11 verification suites
+      - name: Run all 13 verification suites
         run: |
           node tests/test_parity.mjs
           node tests/test_engine_parity.mjs
@@ -69,11 +69,13 @@ jobs:
           node tests/test_review_regressions.mjs
           node tests/test_tool_use_dict.mjs
           node tests/test_math_and_hybrid.mjs
+          node tests/test_wiki_and_open_gap.mjs
           python tests/test_retriever_ner_nlg.py
           python tests/test_pragmatics_and_rsi.py
           python tests/test_server_atomicity.py
           python tests/test_build_dict.py
           python tests/test_math_model.py
+          python tests/test_build_wiki.py
 
       - name: Run AIM v24.0.1 ONNX verification & lossless weight audit
         run: python aim/audit_iskra_onnx.py --aim-dir _aim_compiler
@@ -119,12 +121,27 @@ jobs:
             cat _dict_kaikki_cache/manifest.json
           fi
 
+      - name: Cache Polish Wikipedia intros sharded index (HuggingFace CC BY-SA 4.0)
+        uses: actions/cache@v4
+        with:
+          path: _wiki_pl_cache
+          key: pl-wiki-hf-v1-40k-${{ hashFiles('tools/build_pl_wiki.py') }}
+
+      - name: Build Polish Wikipedia intros sharded index (HuggingFace wikimedia/wikipedia CC BY-SA 4.0)
+        run: |
+          if [ ! -f _wiki_pl_cache/manifest.json ]; then
+            python tools/build_pl_wiki.py --source hf --out _wiki_pl_cache --max-articles 40000 --fallback-seed
+          else
+            cat _wiki_pl_cache/manifest.json
+          fi
+
       - name: Assemble static GitHub Pages bundle
         run: |
           rm -rf dist-pages
-          mkdir -p dist-pages/models dist-pages/results dist-pages/docs dist-pages/aim dist-pages/dict
+          mkdir -p dist-pages/models dist-pages/results dist-pages/docs dist-pages/aim dist-pages/dict dist-pages/wiki
           cp -r web/* dist-pages/
           cp -r _dict_kaikki_cache/* dist-pages/dict/
+          cp -r _wiki_pl_cache/* dist-pages/wiki/
           cp models/chat_pragmatics.onnx models/chat_recall.onnx models/chat_ner.onnx models/chat_nlg.onnx models/chat_math.onnx models/cards_index.json dist-pages/models/
           cp results/pragmatics_rsi_benchmark.json results/aim_optimization_audit.json results/math_benchmark.json dist-pages/results/
           cp docs/ROADMAP_LEVELS.md dist-pages/docs/

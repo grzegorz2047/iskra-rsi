@@ -4,7 +4,7 @@
 // 3. Learned RSI formulas, rates & unit converters (forward & reverse unit conversion).
 // 4. Research-mode ONNX client for Iskra-MathNet (chat_math.onnx) + MathHeadAdapter
 //    with 16-case anti-regression sanity probe gate.
-import { foldPl, detectInjection } from './text_utils.mjs?v=11';
+import { foldPl, detectInjection } from './text_utils.mjs?v=12';
 
 export const MATH_INPUT_DIM = 43;
 export const MATH_HIDDEN2 = 96;
@@ -45,9 +45,10 @@ export const MATH_SANITY_PROBES = [
 
 export function formatPlNumber(n) {
   if (!Number.isFinite(n)) return String(n);
-  const rounded = Math.abs(n) < 1e-12 ? 0 : Number(n.toPrecision(12));
+  if (Object.is(n, -0) || n === 0) return '0';
+  if (Number.isSafeInteger(n)) return String(n);
+  const rounded = Number(n.toPrecision(15));
   const s = String(rounded);
-  if (s.includes('e') || s.includes('E')) return s.replace('.', ',');
   return s.replace('.', ',');
 }
 
@@ -203,11 +204,11 @@ export function evaluateMathExpr(rawExpr) {
 
   function parseTerm(depth) {
     if (depth > MAX_DEPTH) throw new Error('Zbyt głębokie zagnieżdżenie.');
-    let left = parsePower(depth + 1);
+    let left = parseUnary(depth + 1);
     while (peek()?.t === 'sym' && (peek().v === '*' || peek().v === '/')) {
       const op = next().v;
-      const right = parsePower(depth + 1);
-      if (op === '/' && Math.abs(right) < 1e-15) {
+      const right = parseUnary(depth + 1);
+      if (op === '/' && Math.abs(right) < 1e-300) {
         throw new Error('Nie można dzielić przez zero.');
       }
       const prev = left;
@@ -217,22 +218,7 @@ export function evaluateMathExpr(rawExpr) {
     return left;
   }
 
-  function parsePower(depth) {
-    if (depth > MAX_DEPTH) throw new Error('Zbyt głębokie zagnieżdżenie.');
-    let base = parseUnary(depth + 1);
-    if (peek()?.t === 'sym' && peek().v === '^') {
-      next();
-      const exp = parsePower(depth + 1); // right-associative
-      if (Math.abs(exp) > MAX_EXP) throw new Error(`Wykładnik poza bezpiecznym zakresem (|exp| ≤ ${MAX_EXP}).`);
-      if (base < 0 && !Number.isInteger(exp)) throw new Error('Pierwiastek parzysty z liczby ujemnej nie jest liczbą rzeczywistą.');
-      const res = Math.pow(base, exp);
-      if (!Number.isFinite(res)) throw new Error('Wynik wykroczył poza zakres liczb skończonych.');
-      steps.push(`${formatPlNumber(base)}^${formatPlNumber(exp)} = ${formatPlNumber(res)}`);
-      base = res;
-    }
-    return base;
-  }
-
+  // Standard mathematical precedence: -2^2 === -(2^2) === -4, (-2)^2 === 4, 2^-3 === 0.125!
   function parseUnary(depth) {
     if (depth > MAX_DEPTH) throw new Error('Zbyt głębokie zagnieżdżenie.');
     if (peek()?.t === 'sym' && peek().v === '+') {
@@ -243,7 +229,23 @@ export function evaluateMathExpr(rawExpr) {
       next();
       return -parseUnary(depth + 1);
     }
-    return parsePrimary(depth + 1);
+    return parsePower(depth + 1);
+  }
+
+  function parsePower(depth) {
+    if (depth > MAX_DEPTH) throw new Error('Zbyt głębokie zagnieżdżenie.');
+    let base = parsePrimary(depth + 1);
+    if (peek()?.t === 'sym' && peek().v === '^') {
+      next();
+      const exp = parseUnary(depth + 1); // right-associative, allows 2^-3
+      if (Math.abs(exp) > MAX_EXP) throw new Error(`Wykładnik poza bezpiecznym zakresem (|exp| ≤ ${MAX_EXP}).`);
+      if (base < 0 && !Number.isInteger(exp)) throw new Error('Pierwiastek parzysty z liczby ujemnej nie jest liczbą rzeczywistą.');
+      const res = Math.pow(base, exp);
+      if (!Number.isFinite(res)) throw new Error('Wynik wykroczył poza zakres liczb skończonych.');
+      steps.push(`${formatPlNumber(base)}^${formatPlNumber(exp)} = ${formatPlNumber(res)}`);
+      base = res;
+    }
+    return base;
   }
 
   function parsePrimary(depth) {
@@ -302,7 +304,9 @@ export function evaluateMathExpr(rawExpr) {
     if (!Number.isFinite(value)) {
       return { ok: false, error: 'Wynik nie jest liczbą skończoną.' };
     }
-    const cleanVal = Math.abs(value) < 1e-12 ? 0 : Number(value.toPrecision(12));
+    const cleanVal = (value === 0 || Object.is(value, -0))
+      ? 0
+      : (Number.isSafeInteger(value) ? value : Number(value.toPrecision(15)));
     return {
       ok: true,
       expr: tk.normalized,
@@ -370,41 +374,42 @@ const PL_SPECIAL_NUM = {
 
 function convertPolishNumberWords(folded) {
   const toks = folded.split(/\s+/).filter(Boolean);
+  const isThousand = (w) => w === 'tysiac' || w === 'tysiaca' || w === 'tysiace' || w === 'tysiecy';
   const out = [];
   let i = 0;
   while (i < toks.length) {
     const w = toks[i];
-    if (w in PL_SPECIAL_NUM) {
-      if (w === 'tysiac' || w === 'tysiaca' || w === 'tysiace' || w === 'tysiecy') {
-        if (out.length && /^\d+(?:\.\d+)?$/.test(out[out.length - 1])) {
-          out[out.length - 1] = String(Number(out[out.length - 1]) * 1000);
-        } else {
-          out.push('1000');
-        }
-      } else {
-        out.push(String(PL_SPECIAL_NUM[w]));
-      }
+    if (w === 'pol' || w === 'polowy' || w === 'poltora' || w === 'poltorej') {
+      out.push(String(PL_SPECIAL_NUM[w]));
       i++;
       continue;
     }
-    if ((w in PL_HUNDREDS) || (w in PL_TENS) || (w in PL_UNITS)) {
-      let val = 0;
+    if (isThousand(w) || (w in PL_HUNDREDS) || (w in PL_TENS) || (w in PL_UNITS)) {
+      let total = 0;
+      let group = 0;
       let consumed = false;
-      if (i < toks.length && (toks[i] in PL_HUNDREDS)) { val += PL_HUNDREDS[toks[i]]; i++; consumed = true; }
-      if (i < toks.length && (toks[i] in PL_TENS)) { val += PL_TENS[toks[i]]; i++; consumed = true; }
+      if (i < toks.length && (toks[i] in PL_HUNDREDS)) { group += PL_HUNDREDS[toks[i]]; i++; consumed = true; }
+      if (i < toks.length && (toks[i] in PL_TENS)) { group += PL_TENS[toks[i]]; i++; consumed = true; }
       if (i < toks.length && (toks[i] in PL_UNITS)) {
-        // Avoid merging two separate single-digit operands like "dwa trzy" unless tens/hundreds preceded
-        if (!consumed || val >= 20) {
-          val += PL_UNITS[toks[i]];
+        if (!consumed || group >= 20) {
+          group += PL_UNITS[toks[i]];
           i++;
           consumed = true;
         }
       }
-      if (i < toks.length && (toks[i] === 'tysiac' || toks[i] === 'tysiaca' || toks[i] === 'tysiace' || toks[i] === 'tysiecy')) {
-        val = (val || 1) * 1000;
+      if (i < toks.length && isThousand(toks[i])) {
+        total += (consumed ? group : 1) * 1000;
+        group = 0;
         i++;
+        let subConsumed = false;
+        if (i < toks.length && (toks[i] in PL_HUNDREDS)) { group += PL_HUNDREDS[toks[i]]; i++; subConsumed = true; }
+        if (i < toks.length && (toks[i] in PL_TENS)) { group += PL_TENS[toks[i]]; i++; subConsumed = true; }
+        if (i < toks.length && (toks[i] in PL_UNITS) && (!subConsumed || group >= 20)) {
+          group += PL_UNITS[toks[i]];
+          i++;
+        }
       }
-      out.push(String(val));
+      out.push(String(total + group));
       continue;
     }
     out.push(w);
@@ -666,13 +671,27 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
   if (!Array.isArray(formulas) || !formulas.length) return null;
   const raw = String(rawText ?? '').trim();
   if (!raw || detectInjection(raw)) return null;
-  const f = foldPlKeepMath(raw).replace(/[?!.]+$/g, '').trim();
+  // Collapse Polish thousands spaces ("1 000" -> "1000", "2 500 000" -> "2500000") before counting!
+  const f = foldPlKeepMath(raw)
+    .replace(/(?<!\d)(\d{1,3}(?: \d{3})+)(?!\d)/g, (m) => m.replaceAll(' ', ''))
+    .replace(/[?!.]+$/g, '')
+    .trim();
 
-  // Extract first numeric value in query
-  const mNum = f.match(/(-?[0-9]+(?:[.,][0-9]+)?)/);
-  if (!mNum) return null;
-  const x = parsePlNumToken(mNum[1]);
+  // Extract all independent numbers in query; refuse to guess when > 1 number!
+  const allNums = Array.from(f.matchAll(/-?[0-9]+(?:[.,][0-9]+)?/g));
+  if (!allNums.length) return null;
+  const x = parsePlNumToken(allNums[0][0]);
   if (x === null) return null;
+
+  const isMultiNumber = allNums.length > 1;
+  const ambiguousFor = (fm) => ({
+    tool: 'calculator',
+    trigger: 'learned_formula',
+    ambiguous: true,
+    formula: fm,
+    args: { expr: '' },
+    message: `W pytaniu podałeś kilka liczb — dla wzoru **${fm.label}** podaj proszę jedną wartość lub zapisz pełne działanie wprost (np. \`2 * 8 * 120\`), żebym nie zgadywał.`,
+  });
 
   // Check rate queries: "ile zarobie za 6 godzin" / "zarobie za 3 dni"
   if (/\b(?:zarobie|zarobek|wyplata|kosztuje\s+praca|za\s+[0-9])/.test(f)) {
@@ -682,7 +701,8 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
         || (fm.inName === 'dni' && /\b(?:dni|dzien|dnia)\b/.test(f))
         || (fm.inName === 'miesięcy' && /\b(?:mies|miesiac|miesiace|miesiecy)\b/.test(f));
       if (periodHit) {
-        const val = Number((x * fm.factor).toPrecision(12));
+        if (isMultiNumber) return ambiguousFor(fm);
+        const val = Number((x * fm.factor).toPrecision(15));
         return {
           tool: 'calculator',
           trigger: 'learned_formula',
@@ -709,7 +729,8 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
       for (const fm of formulas) {
         if (fm.kind !== 'unit') continue;
         if (fromU === fm.inName && (!toU || toU === fm.outName)) {
-          const val = Number((numConv * fm.factor).toPrecision(12));
+          if (isMultiNumber) return ambiguousFor(fm);
+          const val = Number((numConv * fm.factor).toPrecision(15));
           return {
             tool: 'calculator',
             trigger: 'learned_formula',
@@ -722,7 +743,8 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
           };
         }
         if (fromU === fm.outName && (!toU || toU === fm.inName)) {
-          const val = Number((numConv / fm.factor).toPrecision(12));
+          if (isMultiNumber) return ambiguousFor(fm);
+          const val = Number((numConv / fm.factor).toPrecision(15));
           return {
             tool: 'calculator',
             trigger: 'learned_formula',
@@ -743,7 +765,8 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
     if (fm.kind !== 'linear') continue;
     const outKey = foldPl(fm.outName);
     if (outKey && f.includes(outKey)) {
-      const val = Number((x * fm.factor + fm.offset).toPrecision(12));
+      if (isMultiNumber) return ambiguousFor(fm);
+      const val = Number((x * fm.factor + fm.offset).toPrecision(15));
       const exprStr = Math.abs(fm.offset) > 1e-12
         ? `${formatPlNumber(x)} * ${formatPlNumber(fm.factor)} ${fm.offset > 0 ? '+' : '-'} ${formatPlNumber(Math.abs(fm.offset))}`
         : `${formatPlNumber(x)} * ${formatPlNumber(fm.factor)}`;
@@ -921,18 +944,28 @@ export class MathHeadAdapter {
     return cache;
   }
 
-  _probeHits(cache, dW, db) {
+  _probeMask(cache, dW, db) {
+    const mask = new Array(cache.length);
     let hits = 0;
-    for (const pr of cache) {
+    for (let p = 0; p < cache.length; p++) {
+      const pr = cache[p];
       const logits = new Float32Array(MATH_OUTPUT_DIM);
       for (let j = 0; j < MATH_OUTPUT_DIM; j++) {
         let acc = pr.baseLogits[j] + db[j];
         for (let i = 0; i < MATH_HIDDEN2; i++) acc += pr.hidden[i] * dW[i * MATH_OUTPUT_DIM + j];
         logits[j] = acc;
       }
-      if (decodeMathLogits(logits).value === pr.exact) hits++;
+      const ok = decodeMathLogits(logits).value === pr.exact;
+      mask[p] = ok;
+      if (ok) hits++;
     }
-    return hits;
+    return { mask, hits };
+  }
+
+  _quantize4(arr) {
+    const out = new Float32Array(arr.length);
+    for (let i = 0; i < arr.length; i++) out[i] = Number(arr[i].toFixed(4));
+    return out;
   }
 
   async guardedLearnFromVerifier(mathNet, a, op, b, exactValue) {
@@ -940,11 +973,12 @@ export class MathHeadAdapter {
     const cache = await this._ensureProbeCache(mathNet);
     const beforeLogits = this.applyLogits(fwd.hidden, fwd.logits);
     const beforeDec = decodeMathLogits(beforeLogits);
+    const beforeP = this._probeMask(cache, this.dW, this.db);
     if (beforeDec.value === exactValue) {
-      return { updated: false, alreadyCorrect: true, before: beforeDec, after: beforeDec, probeBefore: this._probeHits(cache, this.dW, this.db), probeAfter: this._probeHits(cache, this.dW, this.db), probeTotal: cache.length };
+      return { updated: false, alreadyCorrect: true, before: beforeDec, after: beforeDec, probeBefore: beforeP.hits, probeAfter: beforeP.hits, probeTotal: cache.length };
     }
 
-    const probeBefore = this._probeHits(cache, this.dW, this.db);
+    const probeBefore = beforeP.hits;
     const targets = encodeMathTargets(exactValue);
     const candDW = new Float32Array(this.dW);
     const candDb = new Float32Array(this.db);
@@ -991,27 +1025,32 @@ export class MathHeadAdapter {
       }
     }
 
-    // Re-evaluate final candidate logits
+    // Evaluate per-probe non-regression mask on quantized (toFixed(4)) weights matching JSON persistence!
+    const qDW = this._quantize4(candDW);
+    const qDb = this._quantize4(candDb);
     const finalLogits = new Float32Array(MATH_OUTPUT_DIM);
     for (let j = 0; j < MATH_OUTPUT_DIM; j++) {
-      let acc = fwd.logits[j] + candDb[j];
-      for (let i = 0; i < MATH_HIDDEN2; i++) acc += fwd.hidden[i] * candDW[i * MATH_OUTPUT_DIM + j];
+      let acc = fwd.logits[j] + qDb[j];
+      for (let i = 0; i < MATH_HIDDEN2; i++) acc += fwd.hidden[i] * qDW[i * MATH_OUTPUT_DIM + j];
       finalLogits[j] = acc;
     }
     afterDec = decodeMathLogits(finalLogits);
-    const probeAfter = this._probeHits(cache, candDW, candDb);
-    const accepted = (afterDec.value === exactValue) && (probeAfter >= probeBefore);
+    const afterP = this._probeMask(cache, qDW, qDb);
+    const probeAfter = afterP.hits;
+    const noProbeLost = beforeP.mask.every((wasOk, idx) => !wasOk || afterP.mask[idx]);
+    const accepted = (afterDec.value === exactValue) && noProbeLost;
 
     this.errorsCaught += 1;
     if (accepted) {
-      this.dW.set(candDW);
-      this.db.set(candDb);
+      this.dW.set(qDW);
+      this.db.set(qDb);
       this.updates += 1;
       this.errorsFixed += 1;
-      this.recentLog.push(`${a} ${op} ${b}: ${beforeDec.value} → ${afterDec.value} (sonda ${probeAfter}/${cache.length})`);
+      this.recentLog.push(`${a} ${op} ${b}: ${beforeDec.value} → ${afterDec.value} (sonda ${probeAfter}/${cache.length}, 0 regresji)`);
       this.recentLog = this.recentLog.slice(-12);
     } else {
-      this.recentLog.push(`${a} ${op} ${b}: ODRZUCONO korektę (sonda ${probeBefore}→${probeAfter}/${cache.length})`);
+      const reason = !noProbeLost ? 'utrata sondy' : 'nie trafił po zaokrągleniu';
+      this.recentLog.push(`${a} ${op} ${b}: ODRZUCONO (${reason}, sonda ${probeBefore}→${probeAfter}/${cache.length})`);
       this.recentLog = this.recentLog.slice(-12);
     }
 
@@ -1025,6 +1064,7 @@ export class MathHeadAdapter {
       probeBefore,
       probeAfter,
       probeTotal: cache.length,
+      noProbeLost,
     };
   }
 

@@ -117,27 +117,28 @@ async function main() {
   try {
     const mData = JSON.parse(await readFile(mathParPath, 'utf8'));
     const mSess = await ort.InferenceSession.create(new Uint8Array(await readFile(mathOnnxPath)), { executionProviders: ['wasm'] });
-    let mFeatDiff = 0, mLogitDiff = 0, mMis = 0;
+    let mFeatDiff = 0, mHidDiff = 0, mLogitDiff = 0, mMis = 0;
     for (const v of mData.cases) {
       const fv = extractMathFeatures(v.a, v.op, v.b);
       mFeatDiff = Math.max(mFeatDiff, maxDiff(fv, v.features));
       const inp = new ort.Tensor('float32', fv, [1, MATH_INPUT_DIM]);
       const out = await mSess.run({ features: inp });
+      if (Array.isArray(v.hidden)) mHidDiff = Math.max(mHidDiff, maxDiff(out.hidden.data, v.hidden));
       mLogitDiff = Math.max(mLogitDiff, maxDiff(out.logits.data, v.logits));
       const decJs = decodeMathLogits(out.logits.data);
       if (decJs.value !== v.decoded.value) mMis++;
       inp.dispose(); out.hidden.dispose(); out.logits.dispose();
     }
     await mSess.release();
-    console.log(`Iskra-MathNet (${mData.cases.length}x, D=${MATH_INPUT_DIM}->${MATH_OUTPUT_DIM}): feat_diff=${mFeatDiff.toExponential(3)}, logit_diff=${mLogitDiff.toExponential(3)}, decode_err=${mMis}`);
-    if (mFeatDiff >= 1e-6 || mLogitDiff >= 1e-4 || mMis > 0) throw new Error('MathNet parity FAILED');
+    console.log(`Iskra-MathNet (${mData.cases.length}x, D=${MATH_INPUT_DIM}->${MATH_OUTPUT_DIM}): feat_diff=${mFeatDiff.toExponential(3)}, hidden_diff=${mHidDiff.toExponential(3)}, logit_diff=${mLogitDiff.toExponential(3)}, decode_err=${mMis}`);
+    if (mFeatDiff >= 1e-6 || mHidDiff >= 1e-4 || mLogitDiff >= 1e-4 || mMis > 0) throw new Error('MathNet parity FAILED');
     checkedCount = 5;
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
     console.log('Iskra-MathNet parity skipped locally (artifact built remotely by CI).');
   }
 
-  console.log(`ALL ${checkedCount} ONNX MODELS PASSED BIT-EXACT PARITY.`);
+  console.log(`ALL ${checkedCount} ONNX MODELS PASSED NUMERICAL & DECODING PARITY.`);
 }
 
 main().catch((err) => { console.error(err); process.exit(1); });

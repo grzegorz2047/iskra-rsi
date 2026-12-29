@@ -220,9 +220,13 @@ assert.ok(TOOL_REGISTRY.calculator, 'calculator registered');
 
   dt.markConsolidated('oksymoron');
   const hit3 = await dt.lookup('oksymoron', 'explicit');
-  const wm3 = dt.recordWorkingMemoryHit(hit3, false);
+  const wm3 = dt.recordWorkingMemoryHit(hit3, true); // card exists in permanent memory
   assert.equal(wm3.shouldAutoConsolidate, false);
   assert.equal(wm3.alreadySaved, true);
+  // Simulate Undo deleting the card -> sticky flags reset (codex rev#1688 P2)
+  const wmUndo = dt.recordWorkingMemoryHit(hit3, false);
+  assert.equal(wmUndo.alreadySaved, false);
+  assert.equal(wmUndo.count, 1);
 
   dt.clearWorkingMemory();
   assert.equal(dt.getWorkingMemorySummary().length, 0);
