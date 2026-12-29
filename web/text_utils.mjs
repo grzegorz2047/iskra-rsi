@@ -303,6 +303,12 @@ export function extractAliasPair(text) {
       if (af.length < 2 || af.length > 32 || tf.length < 2 || tf.length > 64) continue;
       if (af.split(' ').length > 3) continue;
       if (CONTENT_STOPWORDS.has(af)) continue;
+      // Disambiguate Polish "termin" (linguistic term vs deadline/date — rev#1713!)
+      const isTerminDeadline = /^\s*(?:zapamietaj[,:\s]+(?:ze\s+)?)?termin\b/.test(fv) && (
+        /\d|\b(?:styczni|lut|marc|kwietni|maj|czerwc|lipc|sierpni|wrzesni|pazdziernik|listopad|grudni|poniedzial|wtork|srod|czwart|piatk|sobot|niedziel|jutro|pojutrze)\w*/.test(tf)
+        || /^(?:projektu|spotkania|wizyty|egzaminu|zaplaty|wydarzenia|startu|konferencji)\b/.test(af)
+      );
+      if (isTerminDeadline) continue;
       return [alias, target];
     }
   }

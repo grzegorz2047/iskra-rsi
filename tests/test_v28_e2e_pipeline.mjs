@@ -14,7 +14,7 @@ import {
 } from '../web/knowledge_graph.mjs';
 import { newChatState, resolveTurn } from '../web/dialogue_engine.mjs';
 import { decodeNerFacts, tokenizeNer } from '../web/ner.mjs';
-import { detectInjection, isClearAffirmative } from '../web/text_utils.mjs';
+import { detectInjection, isClearAffirmative, extractAliasPair } from '../web/text_utils.mjs';
 import {
   detectExplicitDictionaryToolCall, shouldAutoLookupOnGap, extractWikiCandidates,
 } from '../web/tools_runtime.mjs';
@@ -276,6 +276,73 @@ const kShard = JSON.parse(fs.readFileSync(path.join(ROOT, 'web', 'dict', 'k.json
 assert.ok(kShard.entries.kompromis && /porozumienie/i.test(kShard.entries.kompromis.d[0]), 'seed dict keeps kompromis (porozumienie)');
 const zShard = JSON.parse(fs.readFileSync(path.join(ROOT, 'web', 'dict', 'z.json'), 'utf8'));
 assert.ok(zShard.entries.zmierzch && /pora doby/i.test(zShard.entries.zmierzch.d[0]), 'seed dict keeps zmierzch (pora doby)');
+
+// ---------------------------------------------------------------------------
+// v2.8.1 (rev#1713) targeted checks
+// ---------------------------------------------------------------------------
+// 1. Alias polysemy: "termin projektu Topola to 3 maja" MUST NOT be parsed as alias
+assert.equal(extractAliasPair('termin projektu Topola to 3 maja'), null, 'rev#1713 termin deadline not alias');
+assert.equal(extractAliasPair('Zapamiętaj, że termin projektu Topola to 3 maja.'), null, 'rev#1713 prefixed termin not alias');
+assert.ok(extractAliasPair("Termin 'oksymoron' oznacza sprzeczne zestawienie słów"), 'real linguistic term alias still works');
+
+// 2. Graph relations: trener, termin noun-form, siedziba query
+const trTrener = extractTriplesFromText('trenerem Iskierek jest Zenon.');
+assert.ok(trTrener.some((t) => t.relation === 'lider' && t.value === 'Zenon'), 'rev#1713 trenerem -> lider');
+const trTerm = extractTriplesFromText('termin projektu Topola to 3 maja.');
+assert.ok(trTerm.some((t) => t.relation === 'termin' && t.value === '3 maja'), 'rev#1713 termin noun-form');
+const gRev = upsertTriples(createEmptyGraph(), [
+  ...trTrener,
+  ...trTerm,
+  ...extractTriplesFromText('siedziba firmy Modrzew to Kielce.'),
+  ...extractTriplesFromText('Ksawery pracuje w piekarni.'),
+  ...extractTriplesFromText('kolor naszej furtki to zielony.', 'kolor naszej furtki', { allowGenericOpis: true }),
+]).graph;
+assert.match(answerMultiHop('Kto jest trenerem Iskierek?', gRev).answer, /Zenon/);
+assert.match(answerMultiHop('Jaki jest termin projektu Topola?', gRev).answer, /3 maja/);
+assert.match(answerMultiHop('Gdzie jest siedziba firmy Modrzew?', gRev).answer, /Kielc/);
+
+// 3. applyShortCorrectionToGraph: "nie, to Ryszard", "nie, Radom", "nie, w cukierni", "nie, brązowy"
+assert.equal(applyShortCorrectionToGraph(gRev, { subject: 'Iskierek', relation: 'lider', value: 'Zenon' }, 'nie, to Ryszard').targetTriple.value, 'Ryszard', 'rev#1713 nie, to Ryszard');
+assert.equal(applyShortCorrectionToGraph(gRev, { subject: 'firma Modrzew', relation: 'miasto', value: 'Kielce' }, 'nie, Radom').targetTriple.value, 'Radom', 'rev#1713 nie, Radom');
+assert.equal(applyShortCorrectionToGraph(gRev, { subject: 'Ksawery', relation: 'miejsce_pracy', value: 'piekarni' }, 'nie, w cukierni').targetTriple.value, 'cukierni', 'rev#1713 nie, w cukierni');
+assert.equal(applyShortCorrectionToGraph(gRev, { subject: 'Ksawery', relation: 'miejsce_pracy', value: 'piekarni' }, 'nie, w domu').updated, false, 'rev#1713 w domu still rejected');
+
+// 4. Dialogue engine: short 1-word / "to X" / workplace corrections + polite non-corrections
+{
+  const stT = newChatState();
+  stT.last_graph_triple = { subject: 'Iskierek', relation: 'lider', value: 'Zenon' };
+  const rRysz = resolveTurn('nie, to Ryszard', stT, { hit: false }, {}, { thought: 'SMALLTALK_OR_ACK', thought_prob: 0.6, action: 'NO_LEARN', auto_conf: 0.1 });
+  assert.equal(rRysz.verdict, 'CORRECTED_CARD', 'rev#1713 nie, to Ryszard -> CORRECTED_CARD');
+
+  const stH = newChatState();
+  stH.last_graph_triple = { subject: 'magazynu', relation: 'lider', value: 'Lucyna' };
+  assert.equal(resolveTurn('nie, Halina', stH, { hit: false }, {}, dummyPrag).verdict, 'CORRECTED_CARD', 'rev#1713 nie, Halina -> CORRECTED_CARD');
+
+  const stW = newChatState();
+  stW.last_graph_triple = { subject: 'Ksawery', relation: 'miejsce_pracy', value: 'piekarni' };
+  assert.equal(resolveTurn('nie, w cukierni', stW, { hit: false }, {}, dummyPrag).verdict, 'CORRECTED_CARD', 'rev#1713 nie, w cukierni -> CORRECTED_CARD');
+
+  const stC = newChatState();
+  stC.last_answered_card = { id: 'K_USER_FURTKA', title: 'Kolor naszej furtki', reply: 'Zielony.', locked: false, locked_axiom: false };
+  assert.equal(resolveTurn('nie, brązowy', stC, { hit: false }, {}, dummyPrag).verdict, 'CORRECTED_CARD', 'rev#1713 nie, brązowy -> CORRECTED_CARD');
+
+  // Polite non-corrections MUST NOT trigger CORRECTED_CARD!
+  for (const polite of ['Sorry, telefon dzwoni.', 'Nie, w sumie nic więcej.', 'Nie, to wszystko na dziś.', 'Nie, nie o to pytałem.']) {
+    const rP = resolveTurn(polite, stT, { hit: false }, {}, dummyPrag);
+    assert.notEqual(rP.verdict, 'CORRECTED_CARD', `rev#1713 polite non-corr blocked: ${polite}`);
+  }
+}
+
+// 5. Math formulas: "Cena hurtowa to cena detaliczna minus 8", "Cena brutto to 492, jaka jest netto?", "Przy jakiej wadze dawka to 900?"
+const fmHurt = extractMathFormula('Cena hurtowa to cena detaliczna minus 8');
+assert.ok(fmHurt && fmHurt.kind === 'linear' && fmHurt.offset === -8, 'rev#1713 Cena hurtowa formula accepted');
+assert.equal(matchLearnedFormulaQuery('Ile hurtowa dla 50?', [fmHurt]).value, 42, 'rev#1713 hurtowa(50)=42');
+const qBrutto492 = matchLearnedFormulaQuery('Cena brutto to 492, jaka jest netto?', [fmCorr]);
+assert.ok(qBrutto492 && qBrutto492.inverse && Math.abs(qBrutto492.value - 400) < 1e-9, 'rev#1713 brutto 492 -> netto 400');
+const fmDawka = extractMathFormula('Dawka to waga razy 15');
+assert.ok(fmDawka && fmDawka.factor === 15, 'rev#1713 dawka formula');
+const qWaga = matchLearnedFormulaQuery('Przy jakiej wadze dawka to 900?', [fmDawka]);
+assert.ok(qWaga && qWaga.inverse && Math.abs(qWaga.value - 60) < 1e-9, 'rev#1713 dawka 900 -> waga 60');
 
 // X99 live v2.7 product-code guard
 assert.deepEqual(await extractWikiCandidates('Jak długo wiąże klej do płytek X99?', 'klej do płytek X99', null), [], 'X99 guard');

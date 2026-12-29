@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from text_utils import (
     THOUGHT_LABELS_PL,
+    CONTENT_STOPWORDS,
     fold_pl,
     fnv1a_32,
     detect_injection,
@@ -536,10 +537,11 @@ def resolve_turn(
     is_polite_or_non_corr = bool(re.match(r"^(?:zle|to\s+blad|nieprawda)\s+ze\b", f_raw_corr)) or (
         corr_prefix_removed and (
             _looks_like_non_fact_or_refusal(corr_stripped_probe)
-            or bool(re.match(r"^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa|ide\s+spac|wpadne|zadzwonie|napisze|wracam|do\s+jutra|dobrej\s+nocy|dobry\s+pomysl)\b", f_stripped_corr))
+            or bool(re.match(r"^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa|ide\s+spac|wpadne|zadzwonie|napisze|wracam|do\s+jutra|dobrej\s+nocy|dobry\s+pomysl|telefon\s+dzwoni|nie\s+o\s+to|w\s+sumie|to\s+tyle|zle\s+sie\s+(?:dzis\s+)?czuje|czuje\s+sie|ok|okej|dobra|dobrze|jasne)\b", f_stripped_corr))
         )
     )
     last_graph_triple = st.get("last_graph_triple")
+    stripped_toks = f_stripped_corr.split() if f_stripped_corr else []
     if (not _looks_like_question(text)) and raw_has_corr_cue and (not is_polite_or_non_corr):
         card_text = f"{(last_card or {}).get('title', '')} {(last_card or {}).get('reply', '')} {(last_graph_triple or {}).get('subject', '')} {(last_graph_triple or {}).get('value', '')}"
         card_stems = {w[:4] for w in fold_pl(card_text).split() if len(w) >= 4}
@@ -548,10 +550,29 @@ def resolve_turn(
             shares_stem or (bool(last_graph_triple) and not bool(re.search(r"\b(?:pije|jem|mam|ide|chce|moge|lubie)\b", f_raw_corr)))
         )
         has_cap_prep = bool(re.match(r"^(?:w|we|z|ze)\s+[A-ZĄĆĘŁŃÓŚŹŻ]", corr_stripped_probe.strip()))
+        has_workplace_prep = bool(
+            last_graph_triple and last_graph_triple.get("relation") in ("miejsce_pracy", "firma")
+            and re.match(r"^(?:w|we)\s+[a-ząćęłńóśźż]", corr_stripped_probe.strip(), flags=re.IGNORECASE)
+            and not re.match(r"^w\s+(?:domu|ogole|porzadku|sumie|zasadzie|razie|koncu)\b", f_stripped_corr)
+        )
         has_def_copula = bool(re.search(r"\b(?:to|jest|wynosi)\b", f_stripped_corr))
+        has_to_val = bool(
+            (last_card or last_graph_triple)
+            and re.match(r"^to\s+\S+", f_stripped_corr)
+            and len(stripped_toks) <= 4
+            and not re.match(r"^to\s+(?:wszystko|nic|tyle|niewazne|bzdura|bez|nie|jest|bylo)\b", f_stripped_corr)
+        )
+        has_single_content = bool(
+            (last_card or last_graph_triple)
+            and len(stripped_toks) == 1
+            and len(stripped_toks[0]) >= 3
+            and f_stripped_corr not in CONTENT_STOPWORDS
+            and not is_clear_affirmative(corr_stripped_probe)
+            and not is_clear_negative(corr_stripped_probe)
+        )
         has_digits = bool(re.search(r"\d", corr_stripped_probe))
         if is_soft_prefix:
-            is_corr = shares_stem or has_contrast or has_cap_prep or has_digits or (has_def_copula and bool(last_card or last_graph_triple) and bool(re.search(r"\S+\s+(?:to|jest|wynosi)\s+\S+", f_stripped_corr)))
+            is_corr = shares_stem or has_contrast or has_cap_prep or has_workplace_prep or has_to_val or has_single_content or has_digits or (has_def_copula and bool(last_card or last_graph_triple) and bool(re.search(r"\S+\s+(?:to|jest|wynosi)\s+\S+", f_stripped_corr)))
         elif corr_prefix_removed and not (re.match(r"^pomylil", f_raw_corr) and not re.match(r"^pomylil\w* sie", f_raw_corr)):
             is_corr = True
         else:
@@ -561,7 +582,11 @@ def resolve_turn(
     blocked_from_auto_teach = (raw_has_corr_cue or is_polite_or_non_corr) and (not is_corr) and (not has_explicit_teach_marker(text))
     if is_corr and not has_ner:
         stripped = strip_correction_prefix(text)
-        has_new_val = has_meaningful_content(stripped) and len(stripped.split()) >= 2
+        s_toks = stripped.split()
+        has_new_val = has_meaningful_content(stripped) and (
+            len(s_toks) >= 2
+            or (bool(last_card or last_graph_triple) and len(s_toks) == 1 and len(fold_pl(stripped)) >= 3 and fold_pl(stripped) not in CONTENT_STOPWORDS)
+        )
         if last_card is not None and last_card.get("locked_axiom", False):
             t = _make_toast(
                 "danger",

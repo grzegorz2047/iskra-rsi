@@ -1,6 +1,6 @@
 // Bit-exact ES port of ner_model.py (Iskra-NER: chat_ner.onnx, O/NAME/ORIGIN/ROLE/INTEREST).
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { foldPl, fnv1a32 } from './text_utils.mjs?v=13';
+import { foldPl, fnv1a32 } from './text_utils.mjs?v=14';
 
 export const NER_LABELS = ['O', 'NAME', 'ORIGIN', 'ROLE', 'INTEREST'];
 export const NER_DIM = 192;

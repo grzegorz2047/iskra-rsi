@@ -391,6 +391,12 @@ def extract_alias_pair(text: str) -> Optional[Tuple[str, str]]:
                 continue
             if af in CONTENT_STOPWORDS:
                 continue
+            # Disambiguate Polish "termin" (linguistic term vs deadline/date — rev#1713!)
+            if re.match(r"^\s*(?:zapamietaj[,:\s]+(?:ze\s+)?)?termin\b", fv) and (
+                re.search(r"\d|\b(?:styczni|lut|marc|kwietni|maj|czerwc|lipc|sierpni|wrzesni|pazdziernik|listopad|grudni|poniedzial|wtork|srod|czwart|piatk|sobot|niedziel|jutro|pojutrze)\w*", tf)
+                or re.match(r"^(?:projektu|spotkania|wizyty|egzaminu|zaplaty|wydarzenia|startu|konferencji)\b", af)
+            ):
+                continue
             return (alias, target)
     return None
 

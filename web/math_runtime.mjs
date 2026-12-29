@@ -4,7 +4,7 @@
 // 3. Learned RSI formulas, rates & unit converters (forward & inverse linear + unit conversion).
 // 4. Research-mode ONNX client for Iskra-MathNet (chat_math.onnx) + MathHeadAdapter
 //    with normalized SGD, 16-case sanity probe gate & 180-pair wide non-regression guard.
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=13';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=14';
 
 export const MATH_INPUT_DIM = 43;
 export const MATH_HIDDEN2 = 96;
@@ -616,7 +616,27 @@ const KNOWN_UNITS = new Set([
   'karton', 'butelka', 'paczka', 'szt',
 ]);
 
-const FINANCE_OR_MATH_WORDS = /\b(?:brutto|netto|cena|koszt|podatek|vat|rabat|marza|prowizja|zysk|kwota|stawka|wynagrodzenie|pensja|temperatura|fahrenheit|celsjusz|kelwin|kelvin|pole|obwod|objetosc|srednia|predkosc|dystans|wynik|suma|roznica|wzor|rata)\b/;
+const FINANCE_OR_MATH_WORDS = /\b(?:brutto|netto|cena|koszt|podatek|vat|rabat|marza|prowizja|zysk|kwota|stawka|wynagrodzenie|pensja|temperatura|fahrenheit|celsjusz|kelwin|kelvin|pole|obwod|objetosc|srednia|predkosc|dystans|wynik|suma|roznica|wzor|rata|hurtow\w*|detaliczn\w*|napiwek|rachunek|dawka|waga)\b/;
+
+// Build a general Polish stem regex handling common consonant alternations (g->dz, k->c, ch->sz, e.g. waga->wadze).
+function polishStemRegex(word) {
+  const w = foldPl(word);
+  if (!w) return null;
+  if (w.length < 4) return new RegExp(`(?<![a-z0-9])${escapeRegExp(w)}[a-z]*`);
+  const base = w.slice(0, Math.min(6, w.length));
+  const alts = [escapeRegExp(base)];
+  if (w.endsWith('ga') || w.endsWith('g')) {
+    const stem = w.replace(/ga?$/, '');
+    if (stem.length >= 2) alts.push(`${escapeRegExp(stem)}dz`);
+  } else if (w.endsWith('ka') || w.endsWith('k')) {
+    const stem = w.replace(/ka?$/, '');
+    if (stem.length >= 2) alts.push(`${escapeRegExp(stem)}c`);
+  } else if (w.endsWith('cha') || w.endsWith('ch')) {
+    const stem = w.replace(/cha?$/, '');
+    if (stem.length >= 2) alts.push(`${escapeRegExp(stem)}sz`);
+  }
+  return new RegExp(`(?<![a-z0-9])(?:${alts.join('|')})[a-z]*`);
+}
 
 function normUnitWord(w) {
   const f = foldPl(w).replace(/[.,;!?]+$/g, '').trim();
@@ -753,9 +773,9 @@ export function extractMathFormula(rawText) {
     if (!mulRaw && !addRaw) return null;
     if (outName === 'iskra' || inName === 'iskra') return null;
 
-    // Restrict bare +/- formulas without teach marker, mul or % to finance/math vocabulary (kalk-2).
+    // Restrict bare +/- formulas without teach marker, mul or % to finance/math vocabulary (test full `f` before stripping `cena ` — rev#1713!).
     const isBareAddSub = !mulRaw && !isPct && !hadTeachPrefix;
-    if (isBareAddSub && !FINANCE_OR_MATH_WORDS.test(`${outName} ${inName}`)) return null;
+    if (isBareAddSub && !FINANCE_OR_MATH_WORDS.test(f)) return null;
 
     let factor = 1;
     let offset = 0;
@@ -911,18 +931,24 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
     const inKey = foldPl(fm.inName);
     if (!outKey) continue;
     const outMatch = new RegExp(`(?<![a-z0-9])${escapeRegExp(outKey)}(?![a-z0-9])`).exec(f);
-    const inStem = inKey && inKey.length >= 4 ? inKey.slice(0, Math.min(6, inKey.length)) : inKey;
-    const inMatch = inStem ? new RegExp(`(?<![a-z0-9])${escapeRegExp(inStem)}[a-z]*`).exec(f) : null;
+    const inRx = polishStemRegex(inKey);
+    const inMatch = inRx ? inRx.exec(f) : null;
+    const outRx = polishStemRegex(outKey);
+    const outAnyMatch = outMatch || (outRx ? outRx.exec(f) : null);
 
-    // Inverse query detection: BOTH "Ile netto to 246 brutto?" AND "246 brutto ile to netto?" / "77 Fahrenheita na Celsjusza?"
-    const outStem = outKey.length >= 4 ? outKey.slice(0, Math.min(6, outKey.length)) : outKey;
-    const outAnyMatch = outMatch || new RegExp(`(?<![a-z0-9])${escapeRegExp(outStem)}[a-z]*`).exec(f);
-    if (inMatch && outAnyMatch) {
+    // Inverse query detection:
+    //  - "Ile netto to 246 brutto?" / "246 brutto ile to netto?"
+    //  - "Cena brutto to 492, jaka jest netto?" / "Przy jakiej wadze dawka to 900?" (rev#1713!)
+    if (inMatch && outAnyMatch && inMatch.index !== outAnyMatch.index) {
       const ileIdx = f.search(/\bile\b/);
-      const numEnd = allNums[0].index + allNums[0][0].length;
+      const numStart = allNums[0].index;
+      const numEnd = numStart + allNums[0][0].length;
       const outAfterNum = outAnyMatch.index >= numEnd && (outAnyMatch.index - numEnd) <= 6;
+      const outBeforeNum = outAnyMatch.index < numStart && (numStart - (outAnyMatch.index + outAnyMatch[0].length)) <= 12;
       const inAfterIle = ileIdx >= 0 && inMatch.index > ileIdx && (outAnyMatch.index < ileIdx || inMatch.index < outAnyMatch.index);
-      const askingIn = inAfterIle || (outAfterNum && inMatch.index !== outAnyMatch.index);
+      const qWordAsk = /\b(?:jaka|jaki|jakie|jakiej|podaj|oblicz|policz|wylicz)\b/.test(f);
+      const inNearAsk = qWordAsk && Math.abs(inMatch.index - numStart) > 4 && (outBeforeNum || outAfterNum);
+      const askingIn = inAfterIle || outAfterNum || inNearAsk;
       if (askingIn && Math.abs(fm.factor) > 1e-12) {
         if (isMultiNumber) return ambiguousFor(fm);
         const val = Number(((x - fm.offset) / fm.factor).toPrecision(15));

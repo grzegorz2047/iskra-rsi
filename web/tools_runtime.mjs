@@ -2,7 +2,7 @@
 // offline Polish Wikipedia intros (`./wiki/*.json` with dictionary lemmatization bridge),
 // calculator registry entry & 2-step working-memory -> long-term consolidation (Undo-synced).
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=13';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=14';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {

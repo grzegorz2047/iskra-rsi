@@ -1,6 +1,7 @@
 // Bit-exact ES port of dialogue_engine.py.
 import {
   THOUGHT_LABELS_PL,
+  CONTENT_STOPWORDS,
   foldPl,
   fnv1a32,
   detectInjection,
@@ -14,7 +15,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=13';
+} from './text_utils.mjs?v=14';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -433,9 +434,10 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
   const isPoliteOrNonCorr = /^(?:zle|to\s+blad|nieprawda)\s+ze\b/.test(fRawCorr)
     || (corrPrefixRemoved && (
       looksLikeNonFactOrRefusal(corrStrippedProbe)
-      || /^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa|ide\s+spac|wpadne|zadzwonie|napisze|wracam|do\s+jutra|dobrej\s+nocy|dobry\s+pomysl)\b/.test(fStrippedCorr)
+      || /^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa|ide\s+spac|wpadne|zadzwonie|napisze|wracam|do\s+jutra|dobrej\s+nocy|dobry\s+pomysl|telefon\s+dzwoni|nie\s+o\s+to|w\s+sumie|to\s+tyle|zle\s+sie\s+(?:dzis\s+)?czuje|czuje\s+sie|ok|okej|dobra|dobrze|jasne)\b/.test(fStrippedCorr)
     ));
   const lastGraphTriple = st.last_graph_triple || null;
+  const strippedToks = fStrippedCorr ? fStrippedCorr.split(/\s+/).filter(Boolean) : [];
   const isCorr = !looksLikeQuestion(text) && rawHasCorrCue && !isPoliteOrNonCorr && (() => {
     const stems = (x) => foldPl(x).split(' ').filter((w) => w.length >= 4).map((w) => w.slice(0, 4));
     const cardText = `${(lastCard && lastCard.title) || ''} ${(lastCard && lastCard.reply) || ''} ${(lastGraphTriple && lastGraphTriple.subject) || ''} ${(lastGraphTriple && lastGraphTriple.value) || ''}`;
@@ -444,11 +446,24 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     const hasContrast = /\bnie\s+\S+.{0,32}\b(?:tylko|ale|lecz)\b/.test(fRawCorr)
       && (sharesStem || (Boolean(lastGraphTriple) && !/\b(?:pije|jem|mam|ide|chce|moge|lubie)\b/.test(fRawCorr)));
     const hasCapPrep = /^(?:w|we|z|ze)\s+[A-ZĄĆĘŁŃÓŚŹŻ]/.test(corrStrippedProbe.trim());
+    const hasWorkplacePrep = Boolean(lastGraphTriple && (lastGraphTriple.relation === 'miejsce_pracy' || lastGraphTriple.relation === 'firma'))
+      && /^(?:w|we)\s+[a-ząćęłńóśźż]/i.test(corrStrippedProbe.trim())
+      && !/^w\s+(?:domu|ogole|porzadku|sumie|zasadzie|razie|koncu)\b/.test(fStrippedCorr);
     const hasDefCopula = /\b(?:to|jest|wynosi)\b/.test(fStrippedCorr);
+    const hasToVal = Boolean(lastCard || lastGraphTriple)
+      && /^to\s+\S+/.test(fStrippedCorr)
+      && strippedToks.length <= 4
+      && !/^to\s+(?:wszystko|nic|tyle|niewazne|bzdura|bez|nie|jest|bylo)\b/.test(fStrippedCorr);
+    const hasSingleContentVal = Boolean(lastCard || lastGraphTriple)
+      && strippedToks.length === 1
+      && strippedToks[0].length >= 3
+      && !CONTENT_STOPWORDS.has(fStrippedCorr)
+      && !isClearAffirmative(corrStrippedProbe)
+      && !isClearNegative(corrStrippedProbe);
     const hasDigits = /\d/.test(corrStrippedProbe);
-    // Soft prefixes ("nie,", "sorry,", "przepraszam,", "jednak,") require real correction evidence (lang241-6 & rev#1701)!
+    // Soft prefixes ("nie,", "sorry,", "przepraszam,", "jednak,") require real correction evidence (lang241-6 & rev#1701/#1713)!
     if (isSoftPrefix) {
-      return sharesStem || hasContrast || hasCapPrep || hasDigits || (hasDefCopula && Boolean(lastCard || lastGraphTriple) && /\S+\s+(?:to|jest|wynosi)\s+\S+/.test(fStrippedCorr));
+      return sharesStem || hasContrast || hasCapPrep || hasWorkplacePrep || hasToVal || hasSingleContentVal || hasDigits || (hasDefCopula && Boolean(lastCard || lastGraphTriple) && /\S+\s+(?:to|jest|wynosi)\s+\S+/.test(fStrippedCorr));
     }
     if (corrPrefixRemoved && !(/^pomylil/.test(fRawCorr) && !/^pomylil\w* sie/.test(fRawCorr))) return true;
     return sharesStem;
@@ -456,7 +471,11 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
   const blockedFromAutoTeach = (rawHasCorrCue || isPoliteOrNonCorr) && !isCorr && !hasExplicitTeachMarker(text);
   if (isCorr && !hasNer) {
     const stripped = stripCorrectionPrefix(text);
-    const hasNewVal = hasMeaningfulContent(stripped) && stripped.split(/\s+/).length >= 2;
+    const sToks = stripped.split(/\s+/).filter(Boolean);
+    const hasNewVal = hasMeaningfulContent(stripped) && (
+      sToks.length >= 2
+      || (Boolean(lastCard || lastGraphTriple) && sToks.length === 1 && foldPl(stripped).length >= 3 && !CONTENT_STOPWORDS.has(foldPl(stripped)))
+    );
     if (lastCard && lastCard.locked_axiom) {
       return finish(
         'AXIOM_PROTECTED',

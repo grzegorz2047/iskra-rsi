@@ -2,30 +2,30 @@
 // Działa na GitHub Pages (100% serverless WASM + localStorage) ORAZ lokalnie z server.py.
 // ZERO przycisków "Popraw / Naucz"!
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=13';
+import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=14';
 import { PRAG_DIM, extractPragmaticsFeatures } from './pragmatics_features.mjs';
 import { IskraRecall } from './retriever.mjs';
-import { IskraNer } from './ner.mjs?v=13';
+import { IskraNer } from './ner.mjs?v=14';
 import { IskraVoice, composeReply } from './nlg.mjs';
-import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=13';
+import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=14';
 import {
   extractTriplesFromText, extractTripleRemovals, upsertTriples, removeTriples, answerMultiHop,
   resolveCoreferenceAndAppend, detectCardConflict, renderGraphSvg,
-  applyShortCorrectionToGraph,
-} from './knowledge_graph.mjs?v=13';
-import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=13';
+  applyShortCorrectionToGraph, subjectMatches,
+} from './knowledge_graph.mjs?v=14';
+import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=14';
 import { extractRetrieverFeatures } from './retriever.mjs';
-import { detectInjection, foldPl } from './text_utils.mjs?v=13';
-import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=13';
+import { detectInjection, foldPl } from './text_utils.mjs?v=14';
+import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=14';
 import {
   DictionaryTool, WikiTool, TOOL_REGISTRY, detectExplicitDictionaryToolCall,
   detectExplicitWikiToolCall, extractWikiCandidates,
   shouldAutoLookupOnGap, formatDictionaryReply, formatWikiReply,
-} from './tools_runtime.mjs?v=13';
+} from './tools_runtime.mjs?v=14';
 import {
   IskraMathNet, evaluateMathExpr, detectMathToolCall,
   extractMathFormula, matchLearnedFormulaQuery, formatPlNumber,
-} from './math_runtime.mjs?v=13';
+} from './math_runtime.mjs?v=14';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
@@ -1363,25 +1363,48 @@ async function handleSend(rawText) {
           const up = upsertTriples(store.graph, extraTriples);
           store.graph = up.graph;
           extraConflicts = up.conflicts;
+          // P1 fix (rev#1713): remember last_graph_triple immediately after learning so follow-up short corrections work!
+          turn.state.last_graph_triple = {
+            subject: extraTriples[0].subject,
+            relation: extraTriples[0].relation,
+            value: extraTriples[0].value,
+          };
         }
         if (extraTriples.length) pushTopic(extraTriples[0].subject);
       } else if (turn.verdict === 'CORRECTED_CARD' && turn.learn_op?.type === 'upsert_card') {
-        // Use last_graph_triple + raw_correction (NOT neighbor card title or prefixed reply!) (lang241-2/3 & rev#1701)
+        // Use last_graph_triple + raw_correction (NOT neighbor card title or prefixed reply!) (lang241-2/3 & rev#1701/#1713)
         const targetRef = prevStateSnap.last_graph_triple || turn.learn_op.card.title;
         const rawCorrVal = turn.learn_op.card.raw_correction || turn.learn_op.card.reply;
         const sc = applyShortCorrectionToGraph(store.graph, targetRef, rawCorrVal);
-        if (sc.updated) {
+        if (sc.updated && sc.targetTriple) {
           store.graph = sc.graph;
           extraConflicts = sc.conflicts;
-          if (sc.targetTriple) {
-            turn.state.last_graph_triple = sc.targetTriple;
-            turn.core_reply = `Rozumiem, poprawiłem w grafie: **${sc.targetTriple.subject}** → *${sc.targetTriple.relation}* → **${sc.targetTriple.value}**.`;
-            if (prevStateSnap.last_graph_triple) {
-              // Do NOT overwrite an unrelated neighbor card when correcting a graph answer!
-              turn.learn_op = null;
-              turn.toast = { kind: 'corrected', title: 'Poprawiono relację w grafie', detail: `${sc.targetTriple.subject} → ${sc.targetTriple.value}`, thought: 'CORRECT_BOT_REPLY', thought_label: 'Korekta grafu', prob: 0.95, can_undo: true };
+          turn.state.last_graph_triple = sc.targetTriple;
+          turn.core_reply = `Rozumiem, poprawiłem w grafie: **${sc.targetTriple.subject}** → *${sc.targetTriple.relation}* → **${sc.targetTriple.value}**.`;
+          if (prevStateSnap.last_graph_triple) {
+            // Do NOT overwrite an unrelated neighbor card when correcting a graph answer!
+            turn.learn_op = null;
+            // Sync ONLY the card belonging to this triple (never a neighbor card!) so Recall agrees with Graph.
+            const liveTriple = store.graph.triples.find((t) => subjectMatches(t.subject, sc.targetTriple.subject) && t.relation === sc.targetTriple.relation);
+            const matchedCard = store.cards.find((c) => (!c.locked || c.user_edited) && !c.locked_axiom && (
+              (liveTriple?.cardId && c.id === liveTriple.cardId)
+              || subjectMatches(c.title || '', sc.targetTriple.subject)
+            ));
+            if (matchedCard) {
+              const relLabel = sc.targetTriple.relation === 'miasto' ? 'mieszka w'
+                : (sc.targetTriple.relation === 'miejsce_pracy' ? 'pracuje w'
+                  : (sc.targetTriple.relation === 'termin' ? 'termin' : sc.targetTriple.relation));
+              matchedCard.reply = `${sc.targetTriple.subject} — ${relLabel}: ${sc.targetTriple.value}.`;
+              recallModel.updateIndex({ cards: store.cards });
             }
+            turn.toast = { kind: 'corrected', title: 'Poprawiono relację w grafie', detail: `${sc.targetTriple.subject} → ${sc.targetTriple.value}`, thought: 'CORRECT_BOT_REPLY', thought_label: 'Korekta grafu', prob: 0.95, can_undo: true };
           }
+        } else if (prevStateSnap.last_graph_triple && rawCorrVal.trim().split(/\s+/).length <= 4) {
+          // Honest-reply invariant (rev#1713): NEVER claim "poprawiłem" when the graph did not change!
+          turn.learn_op = null;
+          turn.verdict = 'ASK_CORRECTION_VALUE';
+          turn.core_reply = 'Nie udało mi się jednoznacznie zaktualizować tego faktu — podaj proszę pełne poprawne zdanie.';
+          turn.toast = { kind: 'gap', title: 'Korekta wymaga doprecyzowania', detail: 'Graf bez zmian — podaj pełne zdanie.', thought: 'CORRECT_BOT_REPLY', thought_label: 'Korekta', prob: 0.7, can_undo: false };
         }
       }
     }
@@ -1449,6 +1472,7 @@ async function handleSend(rawText) {
         toastToShow = { ...toastToShow, kind: 'danger', detail: `Zapisano tylko w RAM (localStorage błąd: ${store.lastSaveError || gr.save_error})` };
       }
       traceForUndo = { text, context: prevStateSnap, thought: 'TEACH_FACT_OR_DEF', version: gr.version, graphOnly: true, graphBefore: graphBeforeTurn };
+      turn.state.last_graph_triple = { subject: t0r.subject, relation: t0r.relation, value: t0r.value };
       chatState = turn.state;
     } else if (prevStateSnap.last_graph_triple && !turn.learn_op && extraConflicts.length) {
       // Persisted graph-only correction (without overwriting neighbor card!) (rev#1701)

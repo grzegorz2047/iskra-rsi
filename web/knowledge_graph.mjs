@@ -1,6 +1,6 @@
 // Poziom 2+3: Graf Wiedzy (trójki), Multi-Hop Solver 1/2/3-Hop, fleksja polska,
 // koreferencja, wykrywanie sprzeczności i wizualizacja SVG.
-import { foldPl, stripExplicitTeachPrefix, hasCorrectionPrefix, stripCorrectionPrefix } from './text_utils.mjs?v=13';
+import { foldPl, stripExplicitTeachPrefix, hasCorrectionPrefix, stripCorrectionPrefix } from './text_utils.mjs?v=14';
 
 export function createEmptyGraph() {
   return { triples: [], conflicts: [] };
@@ -98,9 +98,9 @@ function splitClauses(rawText) {
     .filter((x) => x.length >= 5);
 }
 
-const LEADER_ROLE_NOM = '(?:liderem|liderk[aą]|szefem|szefow[aą]|kierownikiem|kierowniczk[aą]|prezesem|prezesk[aą]|twórcą|tworca|twórczynią|tworczynia|autorem|autork[aą]|właścicielem|wlascicielem|właścicielk[aą]|wlascicielk[aą]|opiekunem|opiekunk[aą])';
-const LEADER_ROLE_GEN = '(?:lidera|liderki|szefa|szefowej|kierownika|kierowniczki|prezesa|prezeski|twórcy|tworcy|twórczyni|tworczyni|autora|autorki|właściciela|wlasciciela|właścicielki|wlascicielki|opiekuna|opiekunki)';
-const LEADER_ROLE_ANY = '(?:lider|liderk[aąi]|szef|szefow[aą]|szefowej|kierownik|kierowniczk[aąi]|prezes|prezesk[aąi]|twórca|tworca|twórczyni|tworczyni|autor|autork[aąi]|właściciel|wlasciciel|właścicielk[aąi]|wlascicielk[aąi]|opiekun|opiekunk[aąi])';
+const LEADER_ROLE_NOM = '(?:liderem|liderk[aą]|szefem|szefow[aą]|kierownikiem|kierowniczk[aą]|prezesem|prezesk[aą]|twórcą|tworca|twórczynią|tworczynia|autorem|autork[aą]|właścicielem|wlascicielem|właścicielk[aą]|wlascicielk[aą]|opiekunem|opiekunk[aą]|trenerem|trenerk[aą])';
+const LEADER_ROLE_GEN = '(?:lidera|liderki|szefa|szefowej|kierownika|kierowniczki|prezesa|prezeski|twórcy|tworcy|twórczyni|tworczyni|autora|autorki|właściciela|wlasciciela|właścicielki|wlascicielki|opiekuna|opiekunki|trenera|trenerki)';
+const LEADER_ROLE_ANY = '(?:lider|liderk[aąi]|szef|szefow[aą]|szefowej|kierownik|kierowniczk[aąi]|prezes|prezesk[aąi]|twórca|tworca|twórczyni|tworczyni|autor|autork[aąi]|właściciel|wlasciciel|właścicielk[aąi]|wlascicielk[aąi]|opiekun|opiekunk[aąi]|trener|trenerk[aąi])';
 
 function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
   let raw = String(clause ?? '').trim().replace(/[.!?]+$/, '');
@@ -166,7 +166,9 @@ function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
   m = raw.match(/^bud[żz]et\s+(.{2,44}?)\s+(?:to|wynosi|jest)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'budzet', m[2]);
 
-  // 6. Schedule / date (fixes "rusza we wtorek" -> "wtorek", NOT "e wtorek"!)
+  // 6. Schedule / date (fixes "rusza we wtorek" -> "wtorek", AND noun-form "termin projektu Topola to 3 maja" — rev#1713!)
+  m = raw.match(/^termin\s+(.{2,44}?)\s+(?:to|jest|wynosi)\s+(.{2,40})$/i);
+  if (m) return make(m[1], 'termin', m[2]);
   m = raw.match(/^(.{2,44}?)\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie|kończy\s+się|konczy\s+sie|ma\s+termin)\s+(?:(?:we|w|na|o|dnia)\s+)?(.{2,40})$/i);
   if (m) return make(m[1], 'termin', m[2]);
 
@@ -390,8 +392,9 @@ export function answerMultiHop(query, graph, activeTopics = []) {
   const directRules = [
     { rel: 'lider', rx: new RegExp(`(?:kto\\s+jest\\s+${LEADER_ROLE_NOM})\\s+(.+?)[?!.]*$`, 'i'), fmt: (h) => `Liderem **${h.subject}** jest **${h.value}**.` },
     { rel: 'miejsce_pracy', rx: /(?:gdzie\s+pracuje|w\s+jakim\s+mie[śs]cie\s+pracuje)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** pracuje w: **${h.value}**.` },
+    { rel: 'miasto', rx: /(?:gdzie\s+(?:jest|le[żz]y|znajduje\s+si[ęe]|mie[śs]ci\s+si[ęe])\s+(?:siedzib[aą]|biuro|centrala))\s+(.+?)[?!.]*$/i, fmt: (h) => `Siedziba **${h.subject}**: **${h.value}**.` },
     { rel: 'miasto', rx: /(?:gdzie\s+(?:mieszka|znajduje\s+się|znajduje\s+sie|ma\s+siedzibę|ma\s+siedzibe)|w\s+jakim\s+mieście\s+(?:mieszka|ma\s+siedzibę|jest|leży)|w\s+jakim\s+miescie\s+(?:mieszka|ma\s+siedzibe|jest|lezy))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** → **${h.value}**.` },
-    { rel: 'termin', rx: /(?:kiedy\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** — termin: **${h.value}**.` },
+    { rel: 'termin', rx: /(?:jaki\s+jest\s+termin|kiedy\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** — termin: **${h.value}**.` },
     { rel: 'technologia', rx: /(?:z\s+jakiej\s+technologii\s+korzysta|jakiej\s+technologii\s+używa|jakiej\s+technologii\s+uzywa|w\s+czym\s+jest\s+napisan[ya])\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** używa: **${h.value}**.` },
     { rel: 'firma', rx: /(?:w\s+jakiej\s+firmie\s+(?:pracuje|działa|dziala)|dla\s+jakiej\s+firmy\s+pracuje)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** pracuje w: **${h.value}**.` },
     { rel: 'budzet', rx: /(?:jaki\s+jest\s+bud[żz]et|ile\s+wynosi\s+bud[żz]et)\s+(.+?)[?!.]*$/i, fmt: (h) => `Budżet **${h.subject}**: **${h.value}**.` },
@@ -430,6 +433,8 @@ export function applyShortCorrectionToGraph(graph, subjectOrTriple, newReply) {
   const mContrast2 = clean.match(/^(.{2,44}?)\s*,\s*nie\s+.{1,36}$/i);
   if (mContrast1) clean = cleanVal(mContrast1[1]);
   else if (mContrast2) clean = cleanVal(mContrast2[1]);
+  // Strip leading "to " so "nie, to Ryszard" / "źle, to Iga" yield "Ryszard" / "Iga" (rev#1713!)
+  clean = cleanVal(clean.replace(/^to\s+/i, ''));
 
   // Reject pure vocatives / conversational fillers ("Iskro", "Kolego", "Słuchaj", "Dzięki")
   if (/\b(?:iskro|iskra|kolego|przyjacielu|sluchaj|dzieki|dziekuje|spokojnie|sorry|przepraszam)\b/.test(foldPl(clean)) && !/^(?:w|we|z|ze)\s+[A-ZĄĆĘŁŃÓŚŹŻ]/.test(clean)) {
@@ -441,7 +446,7 @@ export function applyShortCorrectionToGraph(graph, subjectOrTriple, newReply) {
 
   let target = null;
   let newVal = clean;
-  // Require capitalized place name after "w/we/z/ze" (rejects "w domu", "w ogóle", "w porządku" — lang241-2/3!)
+  // Require capitalized place name after "w/we/z/ze" for miasto (rejects "w domu", "w ogóle", "w porządku"!)
   const placeMatch = clean.match(/^(?:w|we|z|ze)\s+([A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+)?)$/);
   if (placeMatch) {
     target = (tripleRef && (tripleRef.relation === 'miasto' || tripleRef.relation === 'miejsce_pracy' || tripleRef.relation === 'firma'))
@@ -449,14 +454,26 @@ export function applyShortCorrectionToGraph(graph, subjectOrTriple, newReply) {
       : (matches.find((t) => t.relation === 'miasto') || matches.find((t) => t.relation === 'miejsce_pracy') || null);
     if (target) newVal = cleanVal(placeMatch[1]);
   }
+  // Allow lowercase workplace nouns after "w/we" for miejsce_pracy/firma (e.g. "nie, w cukierni" — rev#1713!)
+  if (!target && tripleRef && (tripleRef.relation === 'miejsce_pracy' || tripleRef.relation === 'firma')) {
+    const wpMatch = clean.match(/^(?:w|we)\s+([A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]{3,36}(?:\s+[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]{2,36})?)$/);
+    if (wpMatch && !/^(?:domu|ogole|porzadku|sumie|zasadzie|razie|koncu)$/.test(foldPl(wpMatch[1]))) {
+      target = matches[0];
+      newVal = cleanVal(wpMatch[1]);
+    }
+  }
   // Pure number + optional currency/unit for budzet
   if (!target && /^\d+(?:[.,\s]\d+)*(?:\s*(?:zl|zł|pln|eur|euro|usd|tys\.?|mln|mld|k))?$/i.test(clean)) {
     target = matches.find((t) => t.relation === 'budzet') || null;
   }
   if (!target && tripleRef) {
-    // Location relations MUST be capitalized proper names — never lowercase "w domu", "w ogóle", "na razie"!
-    if (tripleRef.relation === 'miasto' || tripleRef.relation === 'miejsce_pracy') {
+    // Location (miasto) MUST be capitalized proper name — never lowercase "w domu", "w ogóle", "na razie"!
+    if (tripleRef.relation === 'miasto') {
       if (/^[A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+)?$/.test(clean)) {
+        target = matches[0];
+      }
+    } else if (tripleRef.relation === 'miejsce_pracy' || tripleRef.relation === 'firma') {
+      if (clean.split(/\s+/).length <= 3 && !/^(?:domu|ogole|porzadku|sumie|zasadzie|razie|koncu|to|ale|chyba|moze|nic|wszystko)$/i.test(foldPl(clean)) && !/^(?:w|we|na|do|po|od|za)\s+/.test(clean)) {
         target = matches[0];
       }
     } else if (clean.split(/\s+/).length <= 4 && !/^(?:to|ale|chyba|moze|nic|wszystko)$/i.test(foldPl(clean)) && !/^(?:w|we|na|do|po|od|za)\s+[a-ząćęłńóśźż]/.test(clean)) {
