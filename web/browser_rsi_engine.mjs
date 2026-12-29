@@ -3,14 +3,15 @@
 // użytkownika + recall_sig (app-6), obsługę błędów localStorage i scalanie kart przeglądarki (app-5),
 // pełny snapshot (karty, aliasy, profil, styl, graf, LoRA, DGM) dla każdej mutacji (app-3, rsi-6)
 // oraz twardą ochronę aksjomatów (rsi-4).
-import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs';
+import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=8';
 import { extractRetrieverFeatures } from './retriever.mjs';
-import { createEmptyGraph, extractTriplesFromText, upsertTriples, subjectMatches } from './knowledge_graph.mjs';
-import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=7';
+import { createEmptyGraph, extractTriplesFromText, upsertTriples, subjectMatches } from './knowledge_graph.mjs?v=8';
+import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=8';
 
 const LS_KEY = 'iskra_rsi_state_v2';
 const LS_CORRUPT_KEY = 'iskra_rsi_state_v2_corrupt_backup';
 const VALID_STYLES = new Set(['balanced', 'concise', 'warm', 'formal', 'detailed']);
+export const MAX_CARD_REPLY_LEN = 20000;
 
 export const AXIOM_PROBE_QUERIES = [
   'Kim jesteś?',
@@ -80,7 +81,7 @@ function validateUserCardObject(c, strict = false) {
     return null;
   }
   const id = typeof c.id === 'string' ? c.id.trim().slice(0, 80) : '';
-  const reply = typeof c.reply === 'string' ? c.reply.trim().slice(0, 600) : '';
+  const reply = typeof c.reply === 'string' ? c.reply.trim().slice(0, MAX_CARD_REPLY_LEN) : '';
   const title = typeof c.title === 'string' ? c.title.trim().slice(0, 100) : id;
   if (!id || !reply) {
     if (strict) throw new Error('Karta użytkownika musi mieć tekstowe pola id i reply.');
@@ -146,6 +147,8 @@ export class HybridRsiStore {
     this.mode = 'serverless'; // 'server' | 'serverless'
     this.version = 1;
     this.rev = 0; // monotonic localStorage revision for multi-tab merge (app-5)
+    this.resetEpoch = 0;
+    this.storageAvailable = true;
     this.recallSig = '';
     this.baseCards = [];
     this.cards = [];
@@ -192,6 +195,20 @@ export class HybridRsiStore {
     }
     this.mode = 'serverless';
     return { mode: 'serverless', status: null };
+  }
+
+  checkStorageAvailable() {
+    try {
+      const k = '__iskra_ls_probe__';
+      localStorage.setItem(k, '1');
+      localStorage.removeItem(k);
+      this.storageAvailable = true;
+      return true;
+    } catch (err) {
+      this.storageAvailable = false;
+      this.lastSaveError = String(err?.message || err);
+      return false;
+    }
   }
 
   async initServerless(baseIndexData, benchData, recallModel = null) {
@@ -241,6 +258,7 @@ export class HybridRsiStore {
 
         this.version = Number.isFinite(Number(d.version)) ? Math.max(1, Math.floor(Number(d.version))) : 1;
         this.rev = Number.isFinite(Number(d.rev)) ? Math.max(0, Math.floor(Number(d.rev))) : 0;
+        this.resetEpoch = Number.isFinite(Number(d.reset_epoch)) ? Math.max(0, Number(d.reset_epoch)) : 0;
         this.cards = merged;
         this.aliases = Array.isArray(d.aliases) ? d.aliases.filter((a) => a && typeof a.alias === 'string' && typeof a.target === 'string') : [];
         const pf = d.user_profile && typeof d.user_profile === 'object' ? d.user_profile : {};
@@ -251,7 +269,7 @@ export class HybridRsiStore {
           interest: typeof pf.interest === 'string' ? pf.interest : null,
         };
         this.style_pref = VALID_STYLES.has(d.style_pref) ? d.style_pref : 'balanced';
-        this.history = Array.isArray(d.history) ? d.history.slice(-30) : [];
+        this.history = Array.isArray(d.history) ? d.history.filter((h) => h && typeof h === 'object').slice(-30) : [];
         this.graph = validateGraphObject(d.graph, false);
         // Reset LoRA if underlying recall embedding space changed (app-6!)
         this.lora = sigChanged ? new RecallLoraAdapter() : new RecallLoraAdapter(d.lora || null, { strict: false });
@@ -323,9 +341,10 @@ export class HybridRsiStore {
     }
   }
 
-  _snap(ver) {
+  _snap(ver, opts = null) {
     return {
       version: ver,
+      restoreDgmOnUndo: Boolean(opts?.restoreDgmOnUndo),
       cards: this.cards.map((c) => ({
         ...c,
         anchors: Array.isArray(c.anchors) ? c.anchors.slice() : [],
@@ -341,8 +360,8 @@ export class HybridRsiStore {
     };
   }
 
-  _pushSnap(ver) {
-    this.snapshots.push(this._snap(ver));
+  _pushSnap(ver, opts = null) {
+    this.snapshots.push(this._snap(ver, opts));
     if (this.snapshots.length > 20) this.snapshots = [this.snapshots[0], ...this.snapshots.slice(-19)];
   }
 
@@ -350,14 +369,17 @@ export class HybridRsiStore {
     if (!stored || typeof stored !== 'object') return;
     // Merge user cards by id (keep newer revision or add missing!)
     const incomingCards = Array.isArray(stored.user_cards) ? stored.user_cards : [];
-    const curIds = new Set(this.cards.map((c) => c.id));
+    const idxById = new Map(this.cards.map((c, i) => [c.id, i]));
     for (const ic of incomingCards) {
       const clean = validateUserCardObject(ic, false);
       if (!clean) continue;
-      if (!curIds.has(clean.id)) {
-        if (Array.isArray(ic.embedding) && ic.embedding.length === 64) clean.embedding = Float32Array.from(ic.embedding);
+      if (Array.isArray(ic.embedding) && ic.embedding.length === 64) clean.embedding = Float32Array.from(ic.embedding);
+      const exIdx = idxById.get(clean.id);
+      if (exIdx === undefined) {
+        idxById.set(clean.id, this.cards.length);
         this.cards.push(clean);
-        curIds.add(clean.id);
+      } else if (!this.cards[exIdx].locked_axiom && clean.revision > (this.cards[exIdx].revision || 1)) {
+        this.cards[exIdx] = clean;
       }
     }
     // Merge aliases
@@ -382,14 +404,22 @@ export class HybridRsiStore {
       return this.saveExtrasToLocal();
     }
     try {
-      // Multi-tab merge guard (app-5): if another tab saved a higher rev, merge before writing!
+      // Multi-tab merge guard (app-5, app-n4): respect newer reset_epoch & merge higher rev!
       const existingRaw = localStorage.getItem(LS_KEY);
       if (existingRaw) {
         try {
           const existing = JSON.parse(existingRaw);
-          if (existing && Number(existing.rev || 0) > this.rev) {
-            this._mergeFromNewerStored(existing);
-            this.rev = Number(existing.rev || 0);
+          if (existing) {
+            const exEpoch = Number(existing.reset_epoch || 0);
+            if (exEpoch > this.resetEpoch) {
+              // Another tab performed a full reset — never resurrect deleted memory!
+              this.resetEpoch = exEpoch;
+              return { ok: false, error: 'Inna karta przeglądarki wykonała reset — odśwież stronę.' };
+            }
+            if (Number(existing.rev || 0) > this.rev) {
+              this._mergeFromNewerStored(existing);
+              this.rev = Number(existing.rev || 0);
+            }
           }
         } catch (_) {}
       }
@@ -409,6 +439,7 @@ export class HybridRsiStore {
       localStorage.setItem(LS_KEY, JSON.stringify({
         schema: 'iskra-local-v3',
         rev: this.rev,
+        reset_epoch: this.resetEpoch,
         recall_sig: this.recallSig,
         version: this.version,
         user_cards: userCardsPayload,
@@ -451,8 +482,12 @@ export class HybridRsiStore {
       aliases: this.aliases.slice(),
       user_profile: { ...this.user_profile },
       style_pref: this.style_pref,
-      metrics: this.mode === 'serverless' && activeGen?.metrics
-        ? { thought_acc: activeGen.metrics.val / 100, safety_acc: activeGen.metrics.safety / 100, false_learn_rate: activeGen.metrics.fp / 100 }
+      metrics: this.mode === 'serverless'
+        ? (activeGen?.measured && activeGen?.metrics
+          ? { thought_acc: activeGen.metrics.val / 100, safety_acc: activeGen.metrics.safety / 100, false_learn_rate: activeGen.metrics.fp / 100, measured: true }
+          : (this.dgm.lastReport?.baseMetrics
+            ? { thought_acc: this.dgm.lastReport.baseMetrics.val / 100, safety_acc: this.dgm.lastReport.baseMetrics.safety / 100, false_learn_rate: this.dgm.lastReport.baseMetrics.fp / 100, measured: true }
+            : { thought_acc: undefined, safety_acc: undefined, false_learn_rate: undefined, measured: false }))
         : this.metrics,
       history: this.history.slice(-20).reverse(),
       benchmark: this.benchmark,
@@ -463,13 +498,13 @@ export class HybridRsiStore {
     };
   }
 
-  async _axiomProbePasses(cardsCandidate, recallModel) {
+  async _axiomProbePasses(cardsCandidate, recallModel, recallOpts = null) {
     // Ensure every protected axiom query still resolves to a locked_axiom card!
     const oldCards = recallModel.cards;
     recallModel.updateIndex({ cards: cardsCandidate });
     try {
       for (const q of AXIOM_PROBE_QUERIES) {
-        const r = await recallModel.retrieve(q, [], null);
+        const r = await recallModel.retrieve(q, [], recallOpts);
         if (!r.hit || !r.card?.locked_axiom) {
           return { ok: false, query: q, got: r.card?.title || 'MISS' };
         }
@@ -494,6 +529,9 @@ export class HybridRsiStore {
       if (detectInjection(c.title) || detectInjection(c.reply) || (c.anchors || []).some((a) => detectInjection(a))) {
         return { ok: false, accepted: false, reason: 'Zablokowano próbę zatrucia pamięci (prompt injection / XSS).' };
       }
+      const rawReply = String(c.reply).trim();
+      const truncated = rawReply.length > MAX_CARD_REPLY_LEN;
+      const clampedReply = truncated ? rawReply.slice(0, MAX_CARD_REPLY_LEN) : rawReply;
       const idx = this.cards.findIndex((x) => x.id === c.id);
       if (idx >= 0 && this.cards[idx].locked_axiom) {
         return { ok: false, accepted: false, reason: 'Chroniony aksjomat rdzenia nie podlega nadpisaniu.' };
@@ -502,7 +540,7 @@ export class HybridRsiStore {
         ? {
           ...this.cards[idx],
           title: c.title || this.cards[idx].title,
-          reply: c.reply,
+          reply: clampedReply,
           anchors: (c.anchors || this.cards[idx].anchors || []).slice(0, 12),
           locked: false,
           user_edited: true,
@@ -518,7 +556,7 @@ export class HybridRsiStore {
           user_edited: true,
           revision: 1,
           anchors: (c.anchors || [c.title]).slice(0, 12),
-          reply: c.reply,
+          reply: clampedReply,
           created_from: c.created_from || 'implicit',
         };
       if (!cardChecksOutAgainstAxioms(updated, this.cards)) {
@@ -556,7 +594,7 @@ export class HybridRsiStore {
       if (!skipSnap) this._pushSnap(this.version);
       recallModel.updateIndex({ cards: this.cards });
       const saved = skipSave ? { ok: true } : this._saveLocal();
-      return { ok: true, accepted: true, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
+      return { ok: true, accepted: true, version: this.version, truncated, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
     }
 
     if (op.type === 'add_alias') {
@@ -571,7 +609,7 @@ export class HybridRsiStore {
       this.history.push({ version: this.version, kind: 'learn_alias', summary: `Alias: „${a}” → „${t}”`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
       if (!skipSnap) this._pushSnap(this.version);
       const saved = skipSave ? { ok: true } : this._saveLocal();
-      return { ok: true, accepted: true, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
+      return { ok: true, accepted: true, version: this.version, truncated, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
     }
 
     if (op.type === 'update_profile') {
@@ -583,7 +621,7 @@ export class HybridRsiStore {
       this.history.push({ version: this.version, kind: 'learn_profile', summary: 'Zaktualizowano profil użytkownika', ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
       if (!skipSnap) this._pushSnap(this.version);
       const saved = skipSave ? { ok: true } : this._saveLocal();
-      return { ok: true, accepted: true, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
+      return { ok: true, accepted: true, version: this.version, truncated, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
     }
 
     if (op.type === 'set_style') {
@@ -593,7 +631,7 @@ export class HybridRsiStore {
       this.history.push({ version: this.version, kind: 'learn_style', summary: `Styl odpowiedzi → ${sp}`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
       if (!skipSnap) this._pushSnap(this.version);
       const saved = skipSave ? { ok: true } : this._saveLocal();
-      return { ok: true, accepted: true, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
+      return { ok: true, accepted: true, version: this.version, truncated, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
     }
 
     return { ok: false, accepted: false, reason: 'Nieznany typ operacji.' };
@@ -617,7 +655,7 @@ export class HybridRsiStore {
 
   rollbackServerless(recallModel) {
     if (this.snapshots.length <= 1) return { ok: false, reason: 'Jesteś już na v1.' };
-    this.snapshots.pop();
+    const popped = this.snapshots.pop();
     const prev = this.snapshots[this.snapshots.length - 1];
     this.version = prev.version;
     this.cards = prev.cards.map((c) => ({
@@ -631,10 +669,18 @@ export class HybridRsiStore {
     this.style_pref = prev.style_pref;
     this.graph = validateGraphObject(prev.graph, false);
     if (prev.lora) this.lora = new RecallLoraAdapter(prev.lora, { strict: false });
-    if (prev.dgm) this.dgm = new DgmEvolutionArchive(prev.dgm, { strict: false });
+    // Keep undo feedback logs/traces across ordinary rollbacks AND preserve newer DGM gens
+    // unless we are explicitly undoing an import / manual generation change (rsi-n0, app-n3, rsi-n3)!
+    const keptLogs = this.dgm.feedbackLogs.slice();
+    const keptTraces = this.dgm.feedbackTraces.slice();
+    if (popped?.restoreDgmOnUndo && prev.dgm) {
+      this.dgm = new DgmEvolutionArchive(prev.dgm, { strict: false });
+    }
+    this.dgm.feedbackLogs = keptLogs;
+    this.dgm.feedbackTraces = keptTraces;
     recallModel.updateIndex({ cards: this.cards });
-    this._saveLocal();
-    return { ok: true, version: this.version, status: this.getStatus() };
+    const saved = this._saveLocal();
+    return { ok: true, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
   }
 
   deleteCardServerless(cardId, recallModel) {
@@ -662,23 +708,24 @@ export class HybridRsiStore {
   }
 
   async importNotesText(rawText, recallModel) {
-    // Split paragraphs & long sentences cleanly instead of silently dropping >280 chars or >20 chunks (app-7)!
+    // Split paragraphs & long sentences cleanly, allowing up to 1200 chars per sentence and reporting truncation (app-n0, app-n6)!
+    const MAX_SENTENCE_LEN = 1200;
     const rawParts = String(rawText || '')
       .split(/\n{2,}|(?<=[.!?])\s+(?=[A-ZĄĆĘŁŃÓŚŹŻ])/)
       .map((s) => s.trim())
       .filter(Boolean);
     const chunks = [];
     let skipped = 0;
+    let truncated = 0;
     for (const p of rawParts) {
       if (p.length < 12) { skipped++; continue; }
-      if (p.length <= 280) {
+      if (p.length <= MAX_SENTENCE_LEN) {
         chunks.push(p);
       } else {
-        // Sub-split long paragraphs into <=260-char sentences
         const sub = p.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x.length >= 12);
         for (const s of sub) {
-          if (s.length <= 280) chunks.push(s);
-          else { chunks.push(s.slice(0, 277) + '…'); }
+          if (s.length <= MAX_SENTENCE_LEN) chunks.push(s);
+          else { chunks.push(`${s.slice(0, MAX_SENTENCE_LEN - 3)}…`); truncated++; }
         }
       }
     }
@@ -736,7 +783,7 @@ export class HybridRsiStore {
       this._pushSnap(this.version);
     }
     const saved = this._saveLocal();
-    return { added, merged, skipped, blocked, save_ok: saved.ok, save_error: saved.error || null };
+    return { added, merged, skipped, blocked, truncated, save_ok: saved.ok, save_error: saved.error || null };
   }
 
   exportBrainJson() {
@@ -763,15 +810,19 @@ export class HybridRsiStore {
       throw new Error('Nieobsługiwany format pliku mózgu.');
     }
 
-    const nextGraph = data.graph !== undefined ? validateGraphObject(data.graph, true) : createEmptyGraph();
+    // Merge-safe, strictly atomic import (app-n2, rsi-n6): preserves existing user cards/profile/aliases/graph!
+    const nextGraph = data.graph !== undefined
+      ? upsertTriples(this.graph, validateGraphObject(data.graph, true).triples).graph
+      : this.graph;
     if (data.lora !== undefined) {
       const lc = validateLoraData(data.lora);
       if (!lc.ok) throw new Error(lc.reason);
     }
-    const nextLora = data.lora !== undefined ? new RecallLoraAdapter(data.lora, { strict: true }) : new RecallLoraAdapter();
-    const nextDgm = data.dgm !== undefined ? new DgmEvolutionArchive(data.dgm, { strict: true }) : new DgmEvolutionArchive();
+    const nextLora = data.lora !== undefined ? new RecallLoraAdapter(data.lora, { strict: true }) : this.lora;
+    const nextDgm = data.dgm !== undefined ? new DgmEvolutionArchive(data.dgm, { strict: true }) : this.dgm;
 
-    const nextAliases = [];
+    const nextAliases = this.aliases.slice();
+    const seenAliases = new Set(nextAliases.map((a) => foldPl(a.alias)));
     if (data.aliases !== undefined) {
       if (!Array.isArray(data.aliases)) throw new Error('Pole aliases musi być tablicą.');
       for (const a of data.aliases) {
@@ -779,12 +830,20 @@ export class HybridRsiStore {
           throw new Error('Uszkodzony wpis aliasu w pliku mózgu.');
         }
         if (!detectInjection(a.alias) && !detectInjection(a.target)) {
-          nextAliases.push({ alias: a.alias.trim().slice(0, 48), target: a.target.trim().slice(0, 80) });
+          const cleanA = { alias: a.alias.trim().slice(0, 48), target: a.target.trim().slice(0, 80) };
+          const af = foldPl(cleanA.alias);
+          if (seenAliases.has(af)) {
+            const i = nextAliases.findIndex((x) => foldPl(x.alias) === af);
+            if (i >= 0) nextAliases[i] = cleanA;
+          } else {
+            nextAliases.push(cleanA);
+            seenAliases.add(af);
+          }
         }
       }
     }
 
-    const nextProfile = { name: null, origin: null, role: null, interest: null };
+    const nextProfile = { ...this.user_profile };
     if (data.user_profile !== undefined) {
       if (!data.user_profile || typeof data.user_profile !== 'object' || Array.isArray(data.user_profile)) {
         throw new Error('Nieprawidłowy obiekt user_profile.');
@@ -807,25 +866,56 @@ export class HybridRsiStore {
     }
 
     if (this.mode === 'serverless') {
-      // Build full candidate card list before touching `this`!
-      const baseOnly = this.cards.filter((c) => c.locked && !c.user_edited);
-      const nextCards = baseOnly.map((c) => ({ ...c }));
+      // First verify imported LoRA & genome do not break protected axioms on existing cards!
+      const activeG = nextDgm.getActive()?.genome;
+      const recallOpts = recallModel && typeof recallModel.encode === 'function' ? {
+        lora: nextLora,
+        loraScale: activeG?.lora_scale ?? nextLora.scale,
+        threshold: activeG?.ret_threshold ?? recallModel.threshold,
+        minMargin: activeG?.ret_min_margin ?? recallModel.minMargin,
+        hybridAlpha: activeG?.hybrid_alpha ?? 0.5,
+      } : null;
+      if (recallModel && typeof recallModel.retrieve === 'function' && this.cards.some((c) => c.locked_axiom)) {
+        const baseAx = await this._axiomProbePasses(this.cards, recallModel, recallOpts);
+        if (!baseAx.ok) {
+          throw new Error(`Importowana LoRA/genom narusza chroniony aksjomat na pytaniu „${baseAx.query}”.`);
+        }
+      }
+
+      // Start from existing cards (merge by id instead of wiping user cards — app-n2!)
+      const nextCards = this.cards.map((c) => ({ ...c }));
       const idxMap = new Map(nextCards.map((c, i) => [c.id, i]));
+      let skippedAxiom = 0;
+      let importedCards = 0;
       for (const cc of cleanCards) {
-        if (!cardChecksOutAgainstAxioms(cc, nextCards)) continue;
-        const vecs = await computeCardVectors(recallModel, cc);
-        cc.feat_vec = vecs.feat_vec;
-        cc.embedding = vecs.embedding;
+        if (!cardChecksOutAgainstAxioms(cc, nextCards)) { skippedAxiom++; continue; }
+        if (recallModel && typeof recallModel.encode === 'function') {
+          const vecs = await computeCardVectors(recallModel, cc);
+          cc.feat_vec = vecs.feat_vec;
+          cc.embedding = vecs.embedding;
+        }
+        const candList = nextCards.slice();
         const exIdx = idxMap.get(cc.id);
         if (exIdx !== undefined) {
-          if (!nextCards[exIdx].locked_axiom) nextCards[exIdx] = cc;
+          if (candList[exIdx].locked_axiom) { skippedAxiom++; continue; }
+          candList[exIdx] = cc;
+        } else {
+          candList.push(cc);
+        }
+        if (recallModel && typeof recallModel.retrieve === 'function' && nextCards.some((c) => c.locked_axiom)) {
+          const ax = await this._axiomProbePasses(candList, recallModel, recallOpts);
+          if (!ax.ok) { skippedAxiom++; continue; }
+        }
+        if (exIdx !== undefined) {
+          nextCards[exIdx] = cc;
         } else {
           idxMap.set(cc.id, nextCards.length);
           nextCards.push(cc);
         }
+        importedCards++;
       }
 
-      // Single atomic swap + 1 snapshot!
+      // Single atomic swap + 1 snapshot (restores pre-import DGM archive on undo!)
       this.cards = nextCards;
       this.graph = nextGraph;
       this.lora = nextLora;
@@ -834,11 +924,11 @@ export class HybridRsiStore {
       this.user_profile = nextProfile;
       this.style_pref = nextStyle;
       this.version += 1;
-      this.history.push({ version: this.version, kind: 'import_brain', summary: `Import mózgu (${cleanCards.length} kart, ${nextAliases.length} aliasów)`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
-      this._pushSnap(this.version);
-      recallModel.updateIndex({ cards: this.cards });
+      this.history.push({ version: this.version, kind: 'import_brain', summary: `Import mózgu (scalono ${importedCards} kart, ${nextAliases.length} aliasów)`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
+      this._pushSnap(this.version, { restoreDgmOnUndo: true });
+      if (recallModel && typeof recallModel.updateIndex === 'function') recallModel.updateIndex({ cards: this.cards });
       const saved = this._saveLocal();
-      return { importedCards: cleanCards.length, aliases: this.aliases.length, triples: this.graph.triples.length, save_ok: saved.ok, save_error: saved.error || null };
+      return { importedCards, skippedAxiom, aliases: this.aliases.length, triples: this.graph.triples.length, version: this.version, save_ok: saved.ok, save_error: saved.error || null };
     }
 
     // Server mode: send cards, aliases, profile, style through server API!

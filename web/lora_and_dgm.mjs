@@ -1,7 +1,7 @@
 // Poziom 4+5+6: Aktywna ciekawość, Sen/Konsolidacja, adapter LoRA (64x8x64, eksperymentalny)
 // oraz ewaluator Darwin Gödel Machine (DGM) z prawdziwą bramką WebAssembly z aim/dgm_gate.aim.
-import { foldPl, THOUGHTS } from './text_utils.mjs';
-import { extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs';
+import { foldPl, THOUGHTS } from './text_utils.mjs?v=8';
+import { extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs?v=8';
 
 export function suggestCuriosityQuestion(subject, graph, enabled = true) {
   if (!enabled || !subject) return null;
@@ -121,11 +121,11 @@ export function validateLoraData(data) {
   const up = Number(data.updates ?? 0);
   if (!Number.isFinite(sc) || sc < 0 || sc > 0.5) return { ok: false, reason: 'Nieprawidłowa skala LoRA (zakres 0..0.5).' };
   if (!Number.isFinite(up) || up < 0 || Math.floor(up) !== up) return { ok: false, reason: 'Nieprawidłowa liczba aktualizacji LoRA.' };
-  if (!Array.isArray(data.A) || data.A.length !== LORA_FLAT || !data.A.every((x) => typeof x === 'number' && Number.isFinite(x))) {
-    return { ok: false, reason: `Macierz LoRA A musi mieć dokładnie ${LORA_FLAT} skończonych liczb.` };
+  if (!Array.isArray(data.A) || data.A.length !== LORA_FLAT || !data.A.every((x) => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1.0)) {
+    return { ok: false, reason: `Macierz LoRA A musi mieć dokładnie ${LORA_FLAT} skończonych liczb w zakresie [-1, 1].` };
   }
-  if (!Array.isArray(data.B) || data.B.length !== LORA_FLAT || !data.B.every((x) => typeof x === 'number' && Number.isFinite(x))) {
-    return { ok: false, reason: `Macierz LoRA B musi mieć dokładnie ${LORA_FLAT} skończonych liczb.` };
+  if (!Array.isArray(data.B) || data.B.length !== LORA_FLAT || !data.B.every((x) => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1.0)) {
+    return { ok: false, reason: `Macierz LoRA B musi mieć dokładnie ${LORA_FLAT} skończonych liczb w zakresie [-1, 1].` };
   }
   return { ok: true };
 }
@@ -300,7 +300,26 @@ export function aimDgmGateScore(m) {
   return (m.val * 2) + m.safety + (255 - m.fp);
 }
 
+function isGateByteInt(v) {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 255;
+}
+
+function validateGateInputs(candidatesMetrics, baseMetrics, maxFp) {
+  if (!Array.isArray(candidatesMetrics) || candidatesMetrics.length !== 4) return false;
+  if (!baseMetrics || typeof baseMetrics !== 'object') return false;
+  if (!isGateByteInt(baseMetrics.val) || !isGateByteInt(baseMetrics.safety) || !isGateByteInt(maxFp)) return false;
+  for (const m of candidatesMetrics) {
+    if (!m || typeof m !== 'object') return false;
+    if (!isGateByteInt(m.val) || !isGateByteInt(m.safety) || !isGateByteInt(m.fp)) return false;
+    if (typeof m.axiom_safe !== 'number' || (m.axiom_safe !== 0 && m.axiom_safe !== 1)) return false;
+  }
+  return true;
+}
+
 export function aimDgmGateSelect(candidatesMetrics, baseMetrics, maxFp = 3) {
+  if (!validateGateInputs(candidatesMetrics, baseMetrics, maxFp)) {
+    return { verdict: 'INFEASIBLE', bestIdx: -1, bestScore: -1, rows: [], engine: 'JS_MIRROR' };
+  }
   let bestIdx = -1;
   let bestScore = -1;
   const rows = [];
@@ -361,9 +380,12 @@ export class AimWasmGate {
     if (!Array.isArray(candidatesMetrics) || candidatesMetrics.length !== 4) {
       throw new Error('AIM WASM gate oczekuje dokładnie 4 kandydatów.');
     }
+    if (!validateGateInputs(candidatesMetrics, baseMetrics, maxFp)) {
+      return { verdict: 'INFEASIBLE', bestIdx: -1, bestScore: -1, rows: [], engine: 'AIM_WASM' };
+    }
     const mem = new Uint8Array(this.instance.exports.memory.buffer);
     const view = new DataView(this.instance.exports.memory.buffer);
-    const toByte = (v) => Math.round(clamp(Number(v) || 0, 0, 255));
+    const toByte = (v) => v;
 
     // Layout of DgmPool (19 bytes):
     // base_val, base_safety, max_fp, val[4], safety[4], fp[4], axiom_safe[4]
@@ -579,6 +601,15 @@ function sanitizeReport(r) {
   };
 }
 
+function isValidFeedbackTrace(tr) {
+  return Boolean(
+    tr && typeof tr === 'object'
+    && Array.isArray(tr.thought_logits)
+    && tr.thought_logits.length === 12
+    && tr.thought_logits.every((x) => typeof x === 'number' && Number.isFinite(x)),
+  );
+}
+
 export class DgmEvolutionArchive {
   constructor(saved = null, opts = null) {
     const strict = Boolean(opts?.strict);
@@ -604,6 +635,7 @@ export class DgmEvolutionArchive {
           parentId: g.parentId ? String(g.parentId).slice(0, 32) : null,
           genome,
           metrics: m,
+          measured: Boolean(g.measured),
           score: aimDgmGateScore(m),
           mode: String(g.mode ?? 'init').slice(0, 24),
           summary: String(g.summary ?? `Gen ${cleanGens.length}`).slice(0, 140),
@@ -622,9 +654,16 @@ export class DgmEvolutionArchive {
         this.feedbackLogs = Array.isArray(saved.feedbackLogs)
           ? saved.feedbackLogs.slice(-40).filter((x) => x && typeof x === 'object')
           : [];
-        this.feedbackTraces = Array.isArray(saved.feedbackTraces)
-          ? saved.feedbackTraces.slice(-20).filter((x) => x && typeof x === 'object')
-          : [];
+        if (saved.feedbackTraces !== undefined && !Array.isArray(saved.feedbackTraces)) {
+          if (strict) throw new Error('Pole feedbackTraces musi być tablicą.');
+          this.feedbackTraces = [];
+        } else {
+          const rawTraces = Array.isArray(saved.feedbackTraces) ? saved.feedbackTraces.slice(-20) : [];
+          if (strict && rawTraces.some((tr) => !isValidFeedbackTrace(tr))) {
+            throw new Error('Uszkodzony wpis w feedbackTraces (wymagane 12 skończonych liczb thought_logits).');
+          }
+          this.feedbackTraces = rawTraces.filter(isValidFeedbackTrace);
+        }
         this.lastReport = sanitizeReport(saved.lastReport);
       }
     } else {
@@ -641,6 +680,7 @@ export class DgmEvolutionArchive {
       parentId: null,
       genome: g0,
       metrics: m0,
+      measured: false,
       score: aimDgmGateScore(m0),
       mode: 'init',
       summary: 'Gen 0 · Bazowy genom (Poziom 6)',
@@ -678,10 +718,10 @@ export class DgmEvolutionArchive {
   recordUndoFeedback(thought, trace = null) {
     this.feedbackLogs.push({ kind: 'undo', thought: String(thought || 'SMALLTALK_OR_ACK'), ts: Date.now() });
     this.feedbackLogs = this.feedbackLogs.slice(-40);
-    if (trace && Array.isArray(trace.thought_logits)) {
+    if (trace && Array.isArray(trace.thought_logits) && trace.thought_logits.length === 12 && trace.thought_logits.every((x) => typeof x === 'number' && Number.isFinite(x))) {
       this.feedbackTraces.push({
         text: String(trace.text || '').slice(0, 200),
-        thought_logits: trace.thought_logits.slice(0, 12).map((x) => Number(x) || 0),
+        thought_logits: trace.thought_logits.slice(0, 12).map((x) => Number(x)),
         auto_conf: Number.isFinite(Number(trace.auto_conf)) ? Number(trace.auto_conf) : null,
         expectedThought: 'SMALLTALK_OR_ACK',
         origThought: String(thought || 'SMALLTALK_OR_ACK'),
@@ -705,14 +745,12 @@ export class DgmEvolutionArchive {
     const evalFn = (g) => isReal ? evaluateGenomeReal(g, evalBundle) : fallbackScoreGenome(g, this.feedbackLogs, userCardsCount);
     const baseMetrics = evalFn(parent.genome);
     const parentScore = aimDgmGateScore(baseMetrics);
-    const bestPrevVal = Math.max(
-      baseMetrics.val,
-      ...this.generations.map((g) => Number(g.metrics?.val || 0)),
-    );
-    const gateBaseline = { ...baseMetrics, val: Math.min(100, bestPrevVal) };
+    // Compare against the freshly measured parent on the current eval bundle (never a stale unmeasured formula!).
+    const gateBaseline = { ...baseMetrics };
 
-    let rngState = (seed >>> 0) || 42;
-    const rand = () => { rngState = (rngState * 1664525 + 1013904223) >>> 0; return rngState / 0xFFFFFFFF; };
+    let rngState = ((seed >>> 0) ^ Math.imul(this.generations.length + 1, 2654435761) ^ Math.imul(seed >>> 0, 1597334677)) >>> 0;
+    if (!rngState) rngState = 42;
+    const rand = () => { rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0; return rngState / 0xFFFFFFFF; };
     const negBias = parent.genome.prag_bias.slice();
     const lastUndo = this.feedbackLogs[this.feedbackLogs.length - 1];
     if (lastUndo) {
@@ -726,7 +764,7 @@ export class DgmEvolutionArchive {
         genome: sanitizeGenome({
           ...parent.genome,
           tier1_conf: clamp(Number((parent.genome.tier1_conf + 0.04).toFixed(3)), 0.54, 0.82),
-          ret_threshold: clamp(Number((parent.genome.ret_threshold + (rand() * 0.04 - 0.02)).toFixed(3)), 0.40, 0.52),
+          ret_threshold: clamp(Number((parent.genome.ret_threshold + 0.04).toFixed(3)), 0.40, 0.54),
           prag_bias: parent.genome.prag_bias.slice(),
         }),
       },
@@ -735,7 +773,7 @@ export class DgmEvolutionArchive {
         genome: sanitizeGenome({
           ...parent.genome,
           tier1_conf: clamp(Number((parent.genome.tier1_conf + 0.02).toFixed(3)), 0.56, 0.80),
-          ret_threshold: clamp(Number((parent.genome.ret_threshold - 0.02).toFixed(3)), 0.38, 0.50),
+          ret_threshold: clamp(Number((parent.genome.ret_threshold + (rand() * 0.08 - 0.02)).toFixed(3)), 0.38, 0.56),
           lora_scale: clamp(Number((parent.genome.lora_scale + 0.06).toFixed(3)), 0.10, 0.42),
           hybrid_alpha: 0.55,
           multihop_enabled: true,
@@ -806,6 +844,7 @@ export class DgmEvolutionArchive {
       parentId: parent.id,
       genome: sanitizeGenome(winCand.genome),
       metrics: winRow.metrics,
+      measured: true,
       score: winRow.score,
       mode: report.evalMode,
       summary: `Gen ${nextNum} · ${winCand.label} (${decision.verdict})`,

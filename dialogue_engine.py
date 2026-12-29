@@ -72,7 +72,18 @@ def _looks_like_question(text: str) -> bool:
     raw = str(text or "")
     if "?" in raw:
         return True
-    toks = fold_pl(raw).split()
+def _looks_like_question(text: str) -> bool:
+    raw = str(text or "")
+    if "?" in raw:
+        return True
+    f = re.sub(
+        r"^(?:(?:a|wiesz|powiedz(?: mi)?|przypomnij(?: mi)?)\s+)+(?=(?:kto|co|czym|kim|gdzie|kiedy|jak|jaki|jaka|jakie|ile|czemu|dlaczego|skad|ktory|ktora|w|z|o)\b)",
+        "",
+        fold_pl(raw),
+    )
+    if re.match(r"^(?:w|z|o|na|do|od|za|dla|po)\s+(?:kim|czym|kogo|czego|ktor\w+|jak\w+|ile|co)\b", f):
+        return True
+    toks = f.split()
     if not toks:
         return False
     if toks[0] in (
@@ -98,14 +109,22 @@ def _looks_like_non_fact_or_refusal(text: str) -> bool:
     if not f:
         return True
     refusals = (
-        "nie wiem", "nie mam pojecia", "tez nie wiem", "nie pamietam", "zapomnij", "zapomnijmy",
-        "musze konczyc", "zaraz wracam", "odezwe sie", "ide zrobic", "ladna dzisiaj pogoda",
-        "ladna dzis pogoda", "jestem zmeczony", "jestem dzis zmeczony", "nie mam dzis czasu",
-        "nie mam czasu", "nie znam", "brak danych", "bez znaczenia", "nie chce",
+        "nie wiem", "nie mam pojecia", "nie mam bladego pojecia", "pojecia nie mam",
+        "tez nie wiem", "nie pamietam", "zapomnij", "zapomnijmy",
+        "musze konczyc", "musze leciec", "zaraz wracam", "odezwe sie", "ide zrobic",
+        "pozniej ci powiem", "potem ci wyjasnie", "trudno powiedziec", "dobre pytanie",
+        "sam chcialbym wiedziec", "sama chcialabym wiedziec",
+        "ladna dzisiaj pogoda", "ladna dzis pogoda", "jestem zmeczony", "jestem dzis zmeczony",
+        "nie mam dzis czasu", "nie mam czasu", "nie znam", "brak danych", "bez znaczenia", "nie chce",
     )
-    if any(r in f for r in refusals):
+    if any(f == r or f.startswith(f"{r} ") or f.startswith(f"ja {r}") for r in refusals):
         return True
-    if any(f.startswith(p) or f" {p}" in f for p in ("gdyby ", "zalozmy", "ciekawe czy", "wyobraz sobie")):
+    hypotheticals = (
+        "gdyby ", "zalozmy", "ciekawe czy", "wyobraz sobie",
+        "podobno ", "prawdopodobnie ", "powiedzmy ze", "jesli ", "jezeli ",
+        "niby ", "slyszalem ze", "slyszalam ze", "chyba ",
+    )
+    if any(f.startswith(p) or f" {p}" in f for p in hypotheticals):
         return True
     if f.startswith("nie ") and not has_correction_prefix(raw) and not has_explicit_teach_marker(raw):
         return True
@@ -272,10 +291,10 @@ def resolve_turn(
 
     # 2. Pending confirmation resolution ("Czy mam zapamiętać...?")
     if pending_confirm is not None:
-        confirm_words = len(text.split())
-        if not _looks_like_question(text) and (is_clear_affirmative(text) or (thought == "CONFIRM_PENDING" and thought_prob >= 0.72 and confirm_words <= 3)):
+        if not _looks_like_question(text) and is_clear_affirmative(text):
             st["pending_confirm"] = None
             card_data = pending_confirm
+            st["last_answered_card"] = {"id": card_data["id"], "title": card_data["title"], "reply": card_data["reply"], "locked": False, "locked_axiom": False}
             op = {"type": "upsert_card", "card": card_data, "reason": "confirmed_tier2"}
             t = _make_toast(
                 "learned",
@@ -370,7 +389,32 @@ def resolve_turn(
                 "citation": cid,
                 "created_from": "answer_bot_gap",
             }
-            st["last_answered_card"] = {"id": cid, "title": meta["title"], "locked": False, "locked_axiom": False}
+            ft = fold_pl(text)
+            subj_parts = fold_pl(str(pending_gap.get("subject", ""))).split()
+            subj_stem = subj_parts[0][:5] if subj_parts else ""
+            is_def = (
+                has_explicit_teach_marker(text)
+                or bool(re.match(r"^(?:to|jest to|sa to|oznacza|taki|taka|takie|rodzaj|gatunek|nazwa|system|narzedzie|program|aplikacja|urzadzenie|roslina|zwierze|ptak|ryba|drzewo|grzyb|ser|potrawa|gra|sport|miasto|wies|rzeka|gora|osoba|czlowiek)\b", ft))
+                or bool(subj_stem and ft.startswith(subj_stem))
+            )
+            if not is_def:
+                st["pending_confirm"] = card_data
+                t = _make_toast(
+                    "confirm",
+                    "Niepewny fakt — pytam o zgodę",
+                    f"Propozycja: „{meta['title']}”.",
+                    "ANSWER_BOT_GAP",
+                    thought_prob,
+                    False,
+                )
+                return _finish(
+                    "CONFIRM_ASK",
+                    "BOT_ASKED_CONFIRM",
+                    f"Czy mam zapamiętać, że **{meta['title']}** — {meta['reply']} *(odpisz „tak” lub „nie”)*?",
+                    t,
+                    "CONFIRM_ASK",
+                )
+            st["last_answered_card"] = {"id": cid, "title": meta["title"], "reply": meta["reply"], "locked": False, "locked_axiom": False}
             op = {"type": "upsert_card", "card": card_data, "reason": "answer_bot_gap"}
             t = _make_toast(
                 "learned",
@@ -394,7 +438,27 @@ def resolve_turn(
                 st["pending_gap"] = None
 
     # 8. Correction of previous bot reply ("Nie, pomyliłeś się — ...")
-    is_corr = (not _looks_like_question(text)) and has_correction_prefix(text)
+    corr_stripped_probe = strip_correction_prefix(text)
+    f_raw_corr = fold_pl(text)
+    f_stripped_corr = fold_pl(corr_stripped_probe)
+    corr_prefix_removed = f_stripped_corr != f_raw_corr
+    raw_has_corr_cue = has_correction_prefix(text)
+    is_polite_or_non_corr = bool(re.match(r"^zle\s*,\s*ze\b", f_raw_corr)) or (
+        corr_prefix_removed and (
+            _looks_like_non_fact_or_refusal(corr_stripped_probe)
+            or bool(re.match(r"^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa)\b", f_stripped_corr))
+        )
+    )
+    if (not _looks_like_question(text)) and raw_has_corr_cue and (not is_polite_or_non_corr):
+        if corr_prefix_removed and not (re.match(r"^pomylil", f_raw_corr) and not re.match(r"^pomylil\w* sie", f_raw_corr)):
+            is_corr = True
+        else:
+            card_text = f"{(last_card or {}).get('title', '')} {(last_card or {}).get('reply', '')}"
+            card_stems = {w[:4] for w in fold_pl(card_text).split() if len(w) >= 4}
+            is_corr = any(w[:4] in card_stems for w in f_raw_corr.split() if len(w) >= 4)
+    else:
+        is_corr = False
+    blocked_from_auto_teach = (raw_has_corr_cue or is_polite_or_non_corr) and (not is_corr) and (not has_explicit_teach_marker(text))
     if is_corr and not has_ner:
         stripped = strip_correction_prefix(text)
         has_new_val = has_meaningful_content(stripped) and len(stripped.split()) >= 2
@@ -463,7 +527,7 @@ def resolve_turn(
             "citation": cid,
             "created_from": "correction",
         }
-        st["last_answered_card"] = {"id": cid, "title": title, "locked": False, "locked_axiom": False}
+        st["last_answered_card"] = {"id": cid, "title": title, "reply": meta["reply"], "locked": False, "locked_axiom": False}
         op = {"type": "upsert_card", "card": card_data, "reason": "correction"}
         t = _make_toast(
             "corrected",
@@ -531,7 +595,7 @@ def resolve_turn(
         return _finish("SMALLTALK", ba, rep, t)
 
     # 11. Explicit or spontaneous fact teaching (Confidence-tiered autonomy!)
-    is_teach = has_explicit_teach_marker(text) or ((not _looks_like_non_fact_or_refusal(text)) and (not _looks_like_question(text)) and (thought == "TEACH_FACT_OR_DEF" or (thought == "CORRECT_BOT_REPLY" and thought_prob >= 0.45 and has_meaningful_content(text))))
+    is_teach = (not blocked_from_auto_teach) and (has_explicit_teach_marker(text) or ((not _looks_like_non_fact_or_refusal(text)) and (not _looks_like_question(text)) and (thought == "TEACH_FACT_OR_DEF" or (thought == "CORRECT_BOT_REPLY" and thought_prob >= 0.45 and has_meaningful_content(text)))))
     if is_teach and has_meaningful_content(text) and not _looks_like_question(text):
         meta = extract_fact_anchors_and_title(text, pending_question=None, is_correction=False)
         cid = _card_id_from_subject(meta["subject"])
@@ -545,7 +609,7 @@ def resolve_turn(
         }
         # Tier-1: explicit marker OR high neural auto_conf
         if has_explicit_teach_marker(text) or auto_conf >= TIER1_CONF:
-            st["last_answered_card"] = {"id": cid, "title": meta["title"], "locked": False, "locked_axiom": False}
+            st["last_answered_card"] = {"id": cid, "title": meta["title"], "reply": meta["reply"], "locked": False, "locked_axiom": False}
             op = {"type": "upsert_card", "card": card_data, "reason": "spontaneous_teach"}
             t = _make_toast(
                 "learned",
@@ -588,6 +652,7 @@ def resolve_turn(
         st["last_answered_card"] = {
             "id": rc_card["id"],
             "title": rc_card["title"],
+            "reply": str(rc_card.get("reply", "")),
             "locked": bool(rc_card.get("locked", True)),
             "locked_axiom": bool(rc_card.get("locked_axiom", False)),
         }

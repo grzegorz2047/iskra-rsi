@@ -465,14 +465,18 @@ def decode_ner_facts(raw_text: str, tokens: List[Dict[str, Any]], logits: np.nda
                 while scan < len(idxs) and len(parts) < 5:
                     nt = tokens[idxs[scan]]
                     if nt["folded"] == "i" and scan + 1 < len(idxs):
-                        parts.append(nt["raw"])
+                        conj = nt["raw"]
+                        extra: List[str] = []
                         scan += 1
-                        while scan < len(idxs) and len(parts) < 6:
+                        while scan < len(idxs) and (len(parts) + 1 + len(extra)) < 6:
                             it = tokens[idxs[scan]]
                             if it["folded"] in _STOP_WORDS or any(ch.isdigit() for ch in it["raw"]):
                                 break
-                            parts.append(it["raw"])
+                            extra.append(it["raw"])
                             scan += 1
+                        if extra:
+                            parts.append(conj)
+                            parts.extend(extra)
                         break
                     if preds[scan] == "INTEREST" and nt["folded"] not in _STOP_WORDS:
                         parts.append(nt["raw"])

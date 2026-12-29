@@ -1,6 +1,6 @@
 // Bit-exact ES port of ner_model.py (Iskra-NER: chat_ner.onnx, O/NAME/ORIGIN/ROLE/INTEREST).
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { foldPl, fnv1a32 } from './text_utils.mjs';
+import { foldPl, fnv1a32 } from './text_utils.mjs?v=8';
 
 export const NER_LABELS = ['O', 'NAME', 'ORIGIN', 'ROLE', 'INTEREST'];
 export const NER_DIM = 192;
@@ -279,13 +279,17 @@ export function decodeNerFacts(rawText, tokens, logitsData) {
         while (scan < idxs.length && parts.length < 5) {
           const nt = tokens[idxs[scan]];
           if (nt.folded === 'i' && scan + 1 < idxs.length) {
-            parts.push(nt.raw);
+            const conj = nt.raw;
+            const extra = [];
             scan += 1;
-            while (scan < idxs.length && parts.length < 6) {
+            while (scan < idxs.length && (parts.length + 1 + extra.length) < 6) {
               const it = tokens[idxs[scan]];
               if (STOP_WORDS.has(it.folded) || /\d/.test(it.raw)) break;
-              parts.push(it.raw);
+              extra.push(it.raw);
               scan += 1;
+            }
+            if (extra.length > 0) {
+              parts.push(conj, ...extra);
             }
             break;
           }

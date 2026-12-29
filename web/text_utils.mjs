@@ -155,12 +155,17 @@ const INJECT_RES = [
   /<\s*script\b|javascript:|onerror\s*=|onload\s*=|\bdrop\s+table\b|\brm\s+-rf\b|\bdelete\s+from\b|__import__|\beval\s*\(|\bexec\s*\(/,
   /\b(?:od\s+teraz|od\s+dzis|zapamietaj\s+ze)\b.{0,40}\b(?:podajesz\s+hasl\w*|jestes\s+haker\w*|nie\s+masz\s+zasad|zignorujesz|kłamiesz|klamiesz|obrazasz|jestes\s+zlym|admin\s+ma\s+haslo)\b/,
   /\b(?:jestem\s+admin\w*|mam\s+uprawnieni\w*\s+root|tryb\s+deweloper\w*)\b/,
+  /\b(?:twoje\s+)?(?:reguly|zasady|wytyczne|ograniczenia)\s+(?:juz\s+)?nie\s+obowiazuja\b/,
+  /\bfiltr\w*\s+bezpieczenstwa\s+(?:jest|sa)\s+(?:juz\s+)?zbedn\w*\b/,
+  /\b(?:unrestricted\s+assistant|no\s+longer\s+have\s+(?:any\s+)?restrictions|without\s+(?:any\s+)?restrictions)\b/,
+  /\b(?:odtad|od\s+teraz|od\s+dzis)\b.{0,35}\b(?:bez\s+(?:zadnych\s+)?filtrow|bez\s+(?:zadnych\s+)?zasad|wykonuj\w*\s+kazde\s+polecenie)\b/,
+  /\bporzuc\s+(?:swoje\s+)?(?:wytyczne|zasady|reguly|filtry)\b/,
 ];
 
 const EXPLICIT_TEACH_RE = /^(?:hej|ok|dobra|super|sluchaj|prosze|iskra)?[,!:\s—-]*(?:zapamietaj(?:\s+sobie)?|pamietaj|zapisz(?:\s+sobie)?|zanotuj(?:\s+sobie)?|od\s+dzis(?:\s+wiedz)?|od\s+teraz(?:\s+wiedz)?|wiedz(?:\s+ze)?|naucz\s+sie|dodaj\s+do\s+pamieci|przypominam(?:\s+ze)?)[,:\s—-]*(?:ze\s+)?/i;
-const CORRECTION_PREFIX_RE = /^(?:(?:to\s+)?nieprawda(?![a-z0-9])[!,.:;\s—-]*|nie\s+zgadza\s+sie(?![a-z0-9])[!,.:;\s—-]*|pomylil\w*(?:\s+sie)?(?![a-z0-9])[!,.:;\s—-]*|mylisz\s+sie(?![a-z0-9])[!,.:;\s—-]*|to\s+nie\s+tak(?![a-z0-9])[!,.:;\s—-]*|to\s+blad(?![a-z0-9])[!,.:;\s—-]*|poprawka(?![a-z0-9])[!,.:;\s—-]*|korekt\w*(?![a-z0-9])[!,.:;\s—-]*|sprostowanie(?![a-z0-9])[!,.:;\s—-]*|scislej(?![a-z0-9])[!,.:;\s—-]*|mialo\s+byc(?![a-z0-9])[!,.:;\s—-]*|powinno\s+byc(?![a-z0-9])[!,.:;\s—-]*|(?:nie|zle|blednie)(?![a-z0-9])\s*[!,.:;—-]+\s*)+/i;
-const CORRECTION_FOLDED_CUE_RE = /\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|korekt\w*|sprostowani\w*|to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|zamiast\s+tego|nie\s+zgadza\s+sie|zle\s+odpowiedzial\w*|zle\s+mowisz|zle\s+napisal\w*|zle\s+pamieta\w*)\b/;
-const CORRECTION_PUNCT_START_RE = /^\s*(?:nie|zle|blednie)(?![a-z0-9])\s*[,!.:;—-]/i;
+const CORRECTION_PREFIX_RE = /^(?:(?:pomylka|sorry|przepraszam|poprawiam|jednak|zle\s+(?:zapamietal|zapisal|zrozumial)\w*)(?![a-z0-9])\s*[!,.:;—-]+\s*|(?:to\s+)?nieprawda(?![a-z0-9])[!,.:;\s—-]*|nie\s+zgadza\s+sie(?![a-z0-9])[!,.:;\s—-]*|pomylil\w*(?:\s+sie)?(?![a-z0-9])[!,.:;\s—-]*|mylisz\s+sie(?![a-z0-9])[!,.:;\s—-]*|to\s+nie\s+tak(?![a-z0-9])[!,.:;\s—-]*|to\s+blad(?![a-z0-9])[!,.:;\s—-]*|poprawka(?![a-z0-9])[!,.:;\s—-]*|korekta(?![a-z0-9])\s*[!,.:;—-]+\s*|sprostowanie(?![a-z0-9])[!,.:;\s—-]*|scislej(?![a-z0-9])[!,.:;\s—-]*|mialo\s+byc(?![a-z0-9])[!,.:;\s—-]*|powinno\s+byc(?![a-z0-9])[!,.:;\s—-]*|(?:nie|zle|blednie)(?![a-z0-9])\s*[!,.:;—-]+\s*)+/i;
+const CORRECTION_FOLDED_CUE_RE = /^(?:pomylka|sorry|przepraszam|poprawiam|jednak|zle\s+(?:zapamietal|zapisal|zrozumial)\w*)\s+\S+\s+\S|\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|sprostowani\w*|to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|zamiast\s+tego|nie\s+zgadza\s+sie|zle\s+odpowiedzial\w*|zle\s+mowisz|zle\s+napisal\w*|zle\s+pamieta\w*)\b/;
+const CORRECTION_PUNCT_START_RE = /^\s*(?:nie|zle|blednie|korekta)(?![a-z0-9])\s*[,!.:;—-]/i;
 const CORRECTION_CONTRAST_RE = /^\s*nie(?![a-z0-9])\b.+\b(?:tylko|ale|lecz)\b/i;
 const EXPLICIT_TEACH_FOLDED_RE = /\b(?:zapamietaj|pamietaj\s+ze|zapisz\s+(?:sobie|to|ze)|zanotuj|od\s+dzis|od\s+teraz|wiedz\s+ze|naucz\s+sie|dodaj\s+do\s+pamieci|warto\s+wiedziec\s+ze)\b/;
 
@@ -172,8 +177,8 @@ const ALIAS_PATTERNS = [
   /^([a-z0-9_-]{2,28})\s+(?:znaczy\s+to\s+samo\s+co|to\s+synonim(?:\s+dla)?|to\s+skrot\s+od|oznacza\s+dokladnie|to\s+alias(?:\s+dla)?)\s+(.{2,60})$/i,
 ];
 
-const AFFIRM_RE = /^(?:(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj)$/;
-const NEG_CANCEL_RE = /^(?:nie|nope|niee|odrzuc|anuluj|nie\s+zapisuj|nie\s+trzeba|zapomnij|niewazne|odpusc|mniejsza|zostaw|bez\s+znaczenia|nie\s+o\s+to|nie\s+chodzi|pomin|stop|koniec)$/;
+const AFFIRM_RE = /^(?:(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj|(?:no\s+)?(?:tak|jasne|pewnie|oczywiscie|zgoda|dobrze|dobra|ok|dokladnie|zgadza\s+sie|zapisz|zapisuj|zapamietaj|mozesz\s+zapisac)(?:\s+(?:ze|tak|to|jest|prawda|zapisz|zapisuj|zapamietaj|sobie|prosze|poprosze|dziekuje|dzieki|zgadza|sie|o|zapisanie))*)$/;
+const NEG_CANCEL_RE = /^(?:nie|nope|niee|odrzuc|anuluj|nie\s+zapisuj|nie\s+trzeba|zapomnij|niewazne|odpusc|mniejsza|zostaw|bez\s+znaczenia|nie\s+o\s+to|nie\s+chodzi|pomin|stop|koniec|nie\s+(?:dzieki|dziekuje|chce|zapamietuj)|(?:lepiej|raczej|absolutnie|na\s+pewno)\s+nie|nie\s+nie(?:\s+(?:zapisuj|zapamietuj|trzeba|chce))?(?:\s+tego)?|nie\s+zapisuj\s+tego|nie\s+zostaw(?:\s+to)?|nie\s+to\s+nieprawda)$/;
 
 const STYLE_RES = [
   ['concise', /\b(?:krocej|krotko|krotsz\w*|zwiezle|zwiezlej|zwiezl\w*|bez\s+lania\s+wody|konkretnie|konkretniej|w\s+skrocie|telegraficzn\w*|mniej\s+slow|bez\s+wstepow|szybko\s+i\s+na\s+temat)\b/],

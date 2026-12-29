@@ -14,7 +14,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs';
+} from './text_utils.mjs?v=8';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -56,7 +56,8 @@ function cardIdFromSubject(subject) {
 function looksLikeQuestion(text) {
   const raw = String(text ?? '');
   if (raw.includes('?')) return true;
-  const f = foldPl(raw);
+  const f = foldPl(raw).replace(/^(?:(?:a|wiesz|powiedz(?: mi)?|przypomnij(?: mi)?)\s+)+(?=(?:kto|co|czym|kim|gdzie|kiedy|jak|jaki|jaka|jakie|ile|czemu|dlaczego|skad|ktory|ktora|w|z|o)\b)/, '');
+  if (/^(?:w|z|o|na|do|od|za|dla|po)\s+(?:kim|czym|kogo|czego|ktor\w+|jak\w+|ile|co)\b/.test(f)) return true;
   const toks = f ? f.split(' ') : [];
   if (!toks.length) return false;
   if (new Set([
@@ -80,13 +81,21 @@ function looksLikeNonFactOrRefusal(text) {
   const f = foldPl(raw);
   if (!f) return true;
   const refusals = [
-    'nie wiem', 'nie mam pojecia', 'tez nie wiem', 'nie pamietam', 'zapomnij', 'zapomnijmy',
-    'musze konczyc', 'zaraz wracam', 'odezwe sie', 'ide zrobic', 'ladna dzisiaj pogoda',
-    'ladna dzis pogoda', 'jestem zmeczony', 'jestem dzis zmeczony', 'nie mam dzis czasu',
-    'nie mam czasu', 'nie znam', 'brak danych', 'bez znaczenia', 'nie chce',
+    'nie wiem', 'nie mam pojecia', 'nie mam bladego pojecia', 'pojecia nie mam',
+    'tez nie wiem', 'nie pamietam', 'zapomnij', 'zapomnijmy',
+    'musze konczyc', 'musze leciec', 'zaraz wracam', 'odezwe sie', 'ide zrobic',
+    'pozniej ci powiem', 'potem ci wyjasnie', 'trudno powiedziec', 'dobre pytanie',
+    'sam chcialbym wiedziec', 'sama chcialabym wiedziec',
+    'ladna dzisiaj pogoda', 'ladna dzis pogoda', 'jestem zmeczony', 'jestem dzis zmeczony',
+    'nie mam dzis czasu', 'nie mam czasu', 'nie znam', 'brak danych', 'bez znaczenia', 'nie chce',
   ];
-  if (refusals.some((r) => f.includes(r))) return true;
-  if (['gdyby ', 'zalozmy', 'ciekawe czy', 'wyobraz sobie'].some((p) => f.startsWith(p) || f.includes(` ${p}`))) return true;
+  if (refusals.some((r) => f === r || f.startsWith(`${r} `) || f.startsWith(`ja ${r}`))) return true;
+  const hypotheticals = [
+    'gdyby ', 'zalozmy', 'ciekawe czy', 'wyobraz sobie',
+    'podobno ', 'prawdopodobnie ', 'powiedzmy ze', 'jesli ', 'jezeli ',
+    'niby ', 'slyszalem ze', 'slyszalam ze', 'chyba ',
+  ];
+  if (hypotheticals.some((p) => f.startsWith(p) || f.includes(` ${p}`))) return true;
   if (f.startsWith('nie ') && !hasCorrectionPrefix(raw) && !hasExplicitTeachMarker(raw)) return true;
   return false;
 }
@@ -225,10 +234,10 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
   }
 
   if (pendingConfirm !== null) {
-    const confirmWords = text.split(/\s+/).length;
-    if (!looksLikeQuestion(text) && (isClearAffirmative(text) || (thought === 'CONFIRM_PENDING' && thoughtProb >= 0.72 && confirmWords <= 3))) {
+    if (!looksLikeQuestion(text) && isClearAffirmative(text)) {
       st.pending_confirm = null;
       const cardData = pendingConfirm;
+      st.last_answered_card = { id: cardData.id, title: cardData.title, reply: cardData.reply, locked: false, locked_axiom: false };
       return finish(
         'LEARNED_FACT',
         'BOT_LEARNED_ACK',
@@ -300,7 +309,22 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
       const meta = extractFactAnchorsAndTitle(text, pq, false);
       const cid = cardIdFromSubject(meta.subject);
       const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'answer_bot_gap' };
-      st.last_answered_card = { id: cid, title: meta.title, locked: false, locked_axiom: false };
+      const ft = foldPl(text);
+      const subjStem = (foldPl(pendingGap.subject || '').split(' ')[0] || '').slice(0, 5);
+      const isDef = hasExplicitTeachMarker(text)
+        || /^(?:to|jest to|sa to|oznacza|taki|taka|takie|rodzaj|gatunek|nazwa|system|narzedzie|program|aplikacja|urzadzenie|roslina|zwierze|ptak|ryba|drzewo|grzyb|ser|potrawa|gra|sport|miasto|wies|rzeka|gora|osoba|czlowiek)\b/.test(ft)
+        || Boolean(subjStem && ft.startsWith(subjStem));
+      if (!isDef) {
+        st.pending_confirm = cardData;
+        return finish(
+          'CONFIRM_ASK',
+          'BOT_ASKED_CONFIRM',
+          `Czy mam zapamiętać, że **${meta.title}** — ${meta.reply} *(odpisz „tak” lub „nie”)*?`,
+          makeToast('confirm', 'Niepewny fakt — pytam o zgodę', `Propozycja: „${meta.title}”.`, 'ANSWER_BOT_GAP', thoughtProb, false),
+          'CONFIRM_ASK',
+        );
+      }
+      st.last_answered_card = { id: cid, title: meta.title, reply: meta.reply, locked: false, locked_axiom: false };
       return finish(
         'LEARNED_GAP',
         'BOT_LEARNED_ACK',
@@ -315,7 +339,24 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     }
   }
 
-  const isCorr = !looksLikeQuestion(text) && hasCorrectionPrefix(text);
+  const corrStrippedProbe = stripCorrectionPrefix(text);
+  const fRawCorr = foldPl(text);
+  const fStrippedCorr = foldPl(corrStrippedProbe);
+  const corrPrefixRemoved = fStrippedCorr !== fRawCorr;
+  const rawHasCorrCue = hasCorrectionPrefix(text);
+  const isPoliteOrNonCorr = /^zle\s*,\s*ze\b/.test(fRawCorr)
+    || (corrPrefixRemoved && (
+      looksLikeNonFactOrRefusal(corrStrippedProbe)
+      || /^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa)\b/.test(fStrippedCorr)
+    ));
+  const isCorr = !looksLikeQuestion(text) && rawHasCorrCue && !isPoliteOrNonCorr && (() => {
+    if (corrPrefixRemoved && !(/^pomylil/.test(fRawCorr) && !/^pomylil\w* sie/.test(fRawCorr))) return true;
+    const stems = (x) => foldPl(x).split(' ').filter((w) => w.length >= 4).map((w) => w.slice(0, 4));
+    const cardText = `${(lastCard && lastCard.title) || ''} ${(lastCard && lastCard.reply) || ''}`;
+    const cardStems = new Set(stems(cardText));
+    return stems(text).some((w) => cardStems.has(w));
+  })();
+  const blockedFromAutoTeach = (rawHasCorrCue || isPoliteOrNonCorr) && !isCorr && !hasExplicitTeachMarker(text);
   if (isCorr && !hasNer) {
     const stripped = stripCorrectionPrefix(text);
     const hasNewVal = hasMeaningfulContent(stripped) && stripped.split(/\s+/).length >= 2;
@@ -373,7 +414,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
       anchors = meta.anchors;
     }
     const cardData = { id: cid, title, reply: meta.reply, anchors: anchors.slice(0, 10), citation: cid, created_from: 'correction' };
-    st.last_answered_card = { id: cid, title, locked: false, locked_axiom: false };
+    st.last_answered_card = { id: cid, title, reply: meta.reply, locked: false, locked_axiom: false };
     return finish(
       'CORRECTED_CARD',
       'BOT_LEARNED_ACK',
@@ -428,13 +469,13 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     return finish('SMALLTALK', ba, rep, makeToast('neutral', 'Zwykła rozmowa — bez uczenia', 'Nic nie zapisano w pamięci.', 'SMALLTALK_OR_ACK', Math.max(thoughtProb, 0.75), false));
   }
 
-  const isTeach = hasExplicitTeachMarker(text) || (!looksLikeNonFactOrRefusal(text) && !looksLikeQuestion(text) && (thought === 'TEACH_FACT_OR_DEF' || (thought === 'CORRECT_BOT_REPLY' && thoughtProb >= 0.45 && hasMeaningfulContent(text))));
+  const isTeach = !blockedFromAutoTeach && (hasExplicitTeachMarker(text) || (!looksLikeNonFactOrRefusal(text) && !looksLikeQuestion(text) && (thought === 'TEACH_FACT_OR_DEF' || (thought === 'CORRECT_BOT_REPLY' && thoughtProb >= 0.45 && hasMeaningfulContent(text)))));
   if (isTeach && hasMeaningfulContent(text) && !looksLikeQuestion(text)) {
     const meta = extractFactAnchorsAndTitle(text, null, false);
     const cid = cardIdFromSubject(meta.subject);
     const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'spontaneous_teach' };
     if (hasExplicitTeachMarker(text) || autoConf >= tier1Conf) {
-      st.last_answered_card = { id: cid, title: meta.title, locked: false, locked_axiom: false };
+      st.last_answered_card = { id: cid, title: meta.title, reply: meta.reply, locked: false, locked_axiom: false };
       const pct = Math.round(Math.max(autoConf, hasExplicitTeachMarker(text) ? 0.85 : autoConf) * 100);
       return finish(
         'LEARNED_FACT',
@@ -459,7 +500,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
 
   if (rcHit && rcCard) {
     const isUser = Boolean(!rcCard.locked || rcCard.user_edited);
-    st.last_answered_card = { id: rcCard.id, title: rcCard.title, locked: Boolean(rcCard.locked), locked_axiom: Boolean(rcCard.locked_axiom) };
+    st.last_answered_card = { id: rcCard.id, title: rcCard.title, reply: String(rcCard.reply || ''), locked: Boolean(rcCard.locked), locked_axiom: Boolean(rcCard.locked_axiom) };
     const aliasNote = recallRes.alias_used ? ` (przez alias: ${recallRes.alias_used})` : '';
     return finish(
       isUser ? 'ANSWERED_USER' : 'ANSWERED_BASE',

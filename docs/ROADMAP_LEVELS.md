@@ -42,13 +42,13 @@ Działa w **100% w przeglądarce** (ONNX Runtime WASM + WebAssembly z języka `a
 
 ---
 
-## Poziom 5 — Samodoskonalenie samych modeli w przeglądarce (LoRA + Voice v2)
-**Cel:** Uczenie nie tylko zewnętrznej pamięci kart, lecz także samej reprezentacji semantycznej.
-- **Browser-Native LoRA Adapter (`RecallLoraAdapter`, `64 × 8 × 64` float32)**:
+## Poziom 5 — Samodoskonalenie samych modeli w przeglądarce (eksperymentalna LoRA + Voice v2)
+**Cel:** Demonstracja lokalnej adaptacji wektorów semantycznych oraz adaptacyjnego stylu wypowiedzi.
+- **Browser-Native LoRA Adapter (`RecallLoraAdapter`, `64 × 8 × 64` float32, eksperymentalny / demonstracyjny)**:
   - Działa bezpośrednio na wyjściu zamrożonego `chat_recall.onnx`:
     `emb' = L2Norm(emb + alpha * ((emb @ A) @ B))`.
-  - Trenuje się lokalnie z pozytywnych par i aliasów pod ścisłą bramką anty-regresyjną (natychmiastowy rollback macierzy `A, B`, jeśli spadnie jakość bazowych kart lub wzrosną fałszywe trafienia OOD).
-- **Adaptacyjny `Iskra-Voice`**: łączy style (`balanced`, `concise`, `warm`, `formal`, `detailed`), rotację ramek anty-powtórzeniowych, ścieżki rozumowania Multi-Hop oraz subtelną ciekawość z weryfikacją liczb.
+  - Trenuje się lokalnie z pozytywnych par przy dodawaniu kart pod kontrolą spójności bazowych kart (w obecnej skali ma charakter demonstracyjny i nie zmienia istotnie odpowiedzi wyszukiwania).
+- **Adaptacyjny `Iskra-Voice`**: łączy style (`balanced`, `concise`, `warm`, `formal`, `detailed`), rotację ramek anty-powtórzeniowych, ścieżki rozumowania Multi-Hop oraz subtelną ciekawość.
 
 ---
 
@@ -58,7 +58,7 @@ Działa w **100% w przeglądarce** (ONNX Runtime WASM + WebAssembly z języka `a
 - **Genotyp (`genome`)**:
   `{tier1_conf, tier2_conf, ret_threshold, ret_min_margin, hybrid_alpha, lora_scale, curiosity_enabled, multihop_enabled, prag_bias[12]}`.
 - **Selekcja mutacji pod formalną bramką `aim/dgm_gate.aim`**:
-  - Generuje 6 kandydatów wokół najlepszego pokolenia.
+  - Generuje 4 kandydatów wokół aktywnego pokolenia.
   - Ocenia każdego kandydata na zestawie kontrolnym (bezpieczeństwo, OOD, fałszywe uczenie, realne kliknięcia **`↶ Cofnij`** użytkownika).
   - Polityka wyboru zapisana jest również jako program języka **`aim`** ([`aim/dgm_gate.aim`](../aim/dgm_gate.aim)), pokryta 6 natywnymi testami jednostkowymi ([`aim/dgm_gate.test.csv`](../aim/dgm_gate.test.csv), uruchamianymi przez `aim.py test` w zdalnym CI) i skompilowana do samodzielnej strony WebAssembly [`web/aim-gate.html`](../aim-gate.html):
     - `safety >= base_safety`

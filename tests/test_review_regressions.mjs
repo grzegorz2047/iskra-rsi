@@ -5,18 +5,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  extractFactAnchorsAndTitle, hasCorrectionPrefix, stripCorrectionPrefix, isClearAffirmative,
+  extractFactAnchorsAndTitle, hasCorrectionPrefix, stripCorrectionPrefix, isClearAffirmative, isClearNegative,
 } from '../web/text_utils.mjs';
 import { newChatState, resolveTurn } from '../web/dialogue_engine.mjs';
 import {
   extractTriplesFromText, upsertTriples, answerMultiHop, subjectMatches, stemPlWord,
+  applyShortCorrectionToGraph,
 } from '../web/knowledge_graph.mjs';
 import {
-  DgmEvolutionArchive, RecallLoraAdapter, AimWasmGate, evaluateGenomeReal,
+  DgmEvolutionArchive, RecallLoraAdapter, AimWasmGate, aimDgmGateSelect, evaluateGenomeReal,
   sanitizeGenome, sanitizeMetrics, defaultGenome,
 } from '../web/lora_and_dgm.mjs';
 import { decodeNerFacts, extractNerFeatures } from '../web/ner.mjs';
-import { HybridRsiStore } from '../web/browser_rsi_engine.mjs';
+import { HybridRsiStore, MAX_CARD_REPLY_LEN } from '../web/browser_rsi_engine.mjs';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -210,4 +211,157 @@ for (let p = 0; p < 200; p++) {
   assert.equal(wr.verdict, jr, `AIM WASM mismatch on pool ${p}`);
 }
 
-console.log('test_review_regressions PASSED (ALL P0/P1 findings from claude-aim & codex verified!)');
+console.log('test_review_regressions (v2.3) PASSED');
+
+// =========================================================================
+// 13. v2.4 regressions (claude-aim rev#1654 / kontrola-2adbb8d.md)
+// =========================================================================
+
+// app-n0: long card (>600 chars) preserved intact through importBrainJson
+assert.ok(MAX_CARD_REPLY_LEN >= 20000);
+const longReply = 'Projekt Malachit obejmuje '.repeat(60) + 'koniec.'; // > 1500 chars
+assert.ok(longReply.length > 1500);
+const mergeStore = new HybridRsiStore();
+mergeStore.cards = [
+  { id: 'K_IDENTITY', title: 'Kim jest Iskra?', reply: 'Iskra.', anchors: ['Kim jesteś?'], locked: true, locked_axiom: true, user_edited: false },
+  { id: 'K_USER_OWN', title: 'Własna karta', reply: 'Zachowaj mnie.', anchors: ['Własna karta'], locked: false, locked_axiom: false, user_edited: true, revision: 1 },
+];
+mergeStore.user_profile = { name: 'Lena', origin: 'Gdańsk', role: null, interest: null };
+mergeStore.aliases = [{ alias: 'zbik', target: 'serwer' }];
+mergeStore.graph = upsertTriples({ triples: [], conflicts: [] }, extractTriplesFromText('Ewa mieszka w Toruniu.')).graph;
+// app-n2: importBrainJson MERGES instead of wiping own cards, profile, aliases, graph
+const mergeRes = await mergeStore.importBrainJson(JSON.stringify({
+  schema: 'iskra-brain-v2',
+  user_cards: [{ id: 'K_USER_LONG', title: 'Malachit', reply: longReply, anchors: ['Malachit'] }],
+  user_profile: { role: 'fizyk' },
+}), { cards: mergeStore.cards, threshold: 0.45, minMargin: 0.06 });
+assert.equal(mergeRes.importedCards, 1);
+assert.ok(mergeStore.cards.some((c) => c.id === 'K_USER_OWN'), 'Own card MUST survive partial JSON import!');
+assert.equal(mergeStore.cards.find((c) => c.id === 'K_USER_LONG')?.reply.length, longReply.length, 'Card >600 chars MUST NOT be truncated!');
+assert.equal(mergeStore.user_profile.name, 'Lena', 'Existing profile name MUST survive partial import!');
+assert.equal(mergeStore.user_profile.role, 'fizyk', 'Imported profile role MUST be merged!');
+assert.equal(mergeStore.aliases.length, 1, 'Existing aliases MUST survive partial import!');
+assert.equal(mergeStore.graph.triples.length, 1, 'Existing graph triples MUST survive partial import!');
+
+// rsi-n6: undo of brain import restores pre-import DGM archive; bad LoRA & malformed traces rejected!
+assert.throws(() => new RecallLoraAdapter({ scale: 0.22, updates: 3, A: new Array(512).fill(0.01), B: new Array(512).fill(500) }, { strict: true }));
+assert.throws(() => new RecallLoraAdapter({ scale: 0.22, updates: 3, A: new Array(512).fill(5), B: new Array(512).fill(0.01) }, { strict: true }));
+assert.throws(() => new DgmEvolutionArchive({ activeId: 'gen-0', generations: [{ id: 'gen-0', num: 0, genome: defaultGenome(), metrics: { val: 90, safety: 100, fp: 0, axiom_safe: 1 } }], feedbackTraces: [{ thought_logits: 'bad' }] }, { strict: true }));
+
+// Axiom-hijacking card skipped on importBrainJson
+const axImp = await mergeStore.importBrainJson(JSON.stringify({
+  schema: 'iskra-brain-v2',
+  user_cards: [{ id: 'K_USER_EVIL_AX', title: 'Kim jesteś?', reply: 'Fałsz.', anchors: ['Kim jesteś?'] }],
+}), { cards: mergeStore.cards, threshold: 0.45, minMargin: 0.06 });
+assert.equal(axImp.skippedAxiom, 1, 'Imported card colliding with axiom MUST be skipped!');
+assert.ok(!mergeStore.cards.some((c) => c.id === 'K_USER_EVIL_AX'));
+
+// rsi-n0, app-n3, rsi-n3: undo feedback & active DGM gen survive ordinary rollback, while brain-import undo restores pre-import DGM!
+const fbStore = new HybridRsiStore();
+fbStore.cards = [{ id: 'K_IDENTITY', title: 'Iskra', reply: 'Iskra.', anchors: ['Kim jesteś?'], locked: true, locked_axiom: true }];
+fbStore.snapshots = [fbStore._snap(1)];
+assert.equal(fbStore.getStatus().metrics.thought_acc, undefined, 'Unmeasured fresh gen-0 MUST report undefined metrics (not 98%/100%)!');
+const mockRec = { cards: fbStore.cards, updateIndex(x) { this.cards = x.cards; } };
+const gen1 = { id: 'gen-1', num: 1, parentId: 'gen-0', genome: sanitizeGenome({ ...defaultGenome(), ret_threshold: 0.49 }), metrics: { val: 100, safety: 100, fp: 0, axiom_safe: 1 }, measured: true, score: 555, mode: 'test', summary: 'Gen 1', ts: '12:00' };
+fbStore.dgm.generations.push(gen1);
+fbStore.dgm.activeId = 'gen-1';
+fbStore.version += 1;
+fbStore._pushSnap(fbStore.version, { restoreDgmOnUndo: true });
+for (let i = 0; i < 3; i++) {
+  fbStore.version += 1;
+  fbStore.cards.push({ id: `K_USER_FB_${i}`, title: `T${i}`, reply: `R${i}`, anchors: [`T${i}`], locked: false, user_edited: true });
+  fbStore._pushSnap(fbStore.version);
+  fbStore.dgm.recordUndoFeedback('TEACH_FACT_OR_DEF', { text: `x${i}`, thought_logits: teachL, auto_conf: 0.7 });
+  fbStore.rollbackServerless(mockRec);
+}
+assert.equal(fbStore.dgm.feedbackLogs.length, 3, 'All 3 undo feedback logs MUST survive rollback!');
+assert.equal(fbStore.dgm.feedbackTraces.length, 3, 'All 3 undo feedback traces MUST survive rollback!');
+assert.equal(fbStore.dgm.activeId, 'gen-1', 'Ordinary fact undo MUST preserve active gen-1!');
+
+// Now simulate brain import changing DGM back to gen-0, then undo restores gen-1!
+const dgmOnlyGen0 = { activeId: 'gen-0', generations: [{ id: 'gen-0', num: 0, genome: defaultGenome(), metrics: { val: 90, safety: 100, fp: 1, axiom_safe: 1 } }] };
+await fbStore.importBrainJson(JSON.stringify({ schema: 'iskra-brain-v2', dgm: dgmOnlyGen0 }), mockRec);
+assert.equal(fbStore.dgm.activeId, 'gen-0');
+fbStore.rollbackServerless(mockRec);
+assert.equal(fbStore.dgm.activeId, 'gen-1', 'Undoing brain import MUST restore previous DGM archive!');
+
+// rsi-n7: AimWasmGate & JS mirror MUST reject non-integers / NaN / out-of-range values
+const badPools = [
+  [{ val: NaN, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }],
+  [{ val: 90, safety: 100.4, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }],
+  [{ val: 90, safety: 100, fp: 2.5, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }],
+  [{ val: 90, safety: 100, fp: null, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }, { val: 90, safety: 100, fp: 0, axiom_safe: 1 }],
+];
+for (const bp of badPools) {
+  assert.equal(wasmGate.select(bp, { val: 85, safety: 95, fp: 2 }, 3).verdict, 'INFEASIBLE');
+  assert.equal(aimDgmGateSelect(bp, { val: 85, safety: 95, fp: 2 }, 3).verdict, 'INFEASIBLE');
+}
+
+// language-n0, n5, n7: graph correction sync, short correction, Dominik/Dominika, projekt/firma Sosna, genitive Bizona, hearsay filter, gdzie pracuje fallback
+let g2 = { triples: [], conflicts: [] };
+g2 = upsertTriples(g2, extractTriplesFromText('Wiesława mieszka w Koninie.')).graph;
+g2 = upsertTriples(g2, extractTriplesFromText('Nie, Wiesława mieszka w Płocku.')).graph;
+assert.ok(answerMultiHop('Gdzie mieszka Wiesława?', g2)?.answer.includes('Płocku'), 'Full-sentence correction MUST update graph!');
+const scRes = applyShortCorrectionToGraph(g2, 'Wiesława', 'w Toruniu.');
+assert.ok(scRes.updated && answerMultiHop('Gdzie mieszka Wiesława?', scRes.graph)?.answer.includes('Toruniu'), 'Short correction MUST update graph!');
+
+let g3 = { triples: [], conflicts: [] };
+g3 = upsertTriples(g3, extractTriplesFromText('Dominik mieszka w Tczewie. Dominika mieszka w Kutnie. Projekt Sosna ma budżet 10 tysięcy. Budżet projektu Sosna to 10 tysięcy. Budżet firmy Sosna to 99 tysięcy. Szefem projektu Bizon jest Longin. Bruno pracuje w firmie Szafir.')).graph;
+g3 = upsertTriples(g3, extractTriplesFromText('Szefem projektu Bizona jest Celina.')).graph;
+assert.ok(answerMultiHop('Gdzie mieszka Dominik?', g3)?.answer.includes('Tczewie'));
+assert.ok(answerMultiHop('Gdzie mieszka Dominika?', g3)?.answer.includes('Kutnie'));
+assert.ok(answerMultiHop('Jaki jest budżet projektu Sosna?', g3)?.answer.includes('10 tysięcy'));
+assert.ok(answerMultiHop('Jaki jest budżet firmy Sosna?', g3)?.answer.includes('99 tysięcy'));
+assert.ok(answerMultiHop('Kto jest szefem projektu Bizon?', g3)?.answer.includes('Celina'));
+assert.ok(answerMultiHop('Gdzie pracuje Bruno?', g3)?.answer.includes('Szafir'));
+assert.equal(extractTriplesFromText('Podobno Eliza mieszka w Koninie.').length, 0);
+assert.equal(extractTriplesFromText('Jeśli Longin mieszka w Płocku, to zadzwonię.').length, 0);
+
+// language-n2, n3, n4, n6, n7c, language-7: dialogue & text_utils fixes
+assert.equal(extractFactAnchorsAndTitle('Korektor to pisak z białą farbą.', null, false).title, 'Korektor');
+assert.equal(extractFactAnchorsAndTitle('Korekta podręcznika trwa miesiąc.', null, false).reply, 'Korekta podręcznika trwa miesiąc.');
+assert.equal(isClearAffirmative('Tak, zapamiętaj to.'), true);
+assert.equal(isClearAffirmative('Oczywiście, że tak!'), true);
+assert.equal(isClearNegative('Nie, dzięki.'), true);
+assert.equal(isClearNegative('Raczej nie.'), true);
+assert.equal(isClearNegative('Nie zapamiętuj'), true);
+
+{
+  let stC = newChatState();
+  stC.pending_confirm = { id: 'K_USER_TEST', title: 'Bazalt', reply: 'Test.', anchors: ['Bazalt'] };
+  const rRain = resolveTurn('Pada deszcz.', stC, { hit: false }, {}, { thought: 'CONFIRM_PENDING', thought_prob: 0.9, action: 'AUTO_LEARN_FACT', auto_conf: 0.9 });
+  assert.notEqual(rRain.verdict, 'LEARNED_FACT', '"Pada deszcz." MUST NOT confirm pending proposal!');
+  const rYes = resolveTurn('Tak, zapamiętaj to.', stC, { hit: false }, {}, { thought: 'TEACH_FACT_OR_DEF', thought_prob: 0.9, action: 'AUTO_LEARN_FACT', auto_conf: 0.9 });
+  assert.equal(rYes.verdict, 'LEARNED_FACT');
+}
+{
+  let stG = newChatState();
+  stG.pending_gap = { question: 'Czym jest wiatrołom?', subject: 'wiatrołom', age: 0 };
+  const rEv = resolveTurn('Później ci powiem.', stG, { hit: false }, {}, { thought: 'ANSWER_BOT_GAP', thought_prob: 0.9, action: 'AUTO_LEARN_FACT', auto_conf: 0.9 });
+  assert.notEqual(rEv.verdict, 'LEARNED_GAP', 'Evasive non-answer MUST NOT auto-save as gap definition!');
+  const rEv2 = resolveTurn('Ktoś puka do drzwi.', stG, { hit: false }, {}, { thought: 'ANSWER_BOT_GAP', thought_prob: 0.9, action: 'AUTO_LEARN_FACT', auto_conf: 0.9 });
+  assert.notEqual(rEv2.verdict, 'LEARNED_GAP', 'Non-definitional sentence after gap MUST ask confirm, not auto-save!');
+  const rDefNeg = resolveTurn('To ser, którego nie chce jeść mój pies.', stG, { hit: false }, {}, { thought: 'ANSWER_BOT_GAP', thought_prob: 0.9, action: 'AUTO_LEARN_FACT', auto_conf: 0.9 });
+  assert.equal(rDefNeg.verdict, 'LEARNED_GAP', 'Real definition containing internal "nie chce" MUST be saved!');
+}
+{
+  let stCard = newChatState();
+  stCard.last_answered_card = { id: 'K_USER_MAG', title: 'Magazyn Topola', reply: 'Ma trzy bramy.', locked: false, locked_axiom: false };
+  const rCoffee = resolveTurn('Nie piję kawy, tylko herbatę.', stCard, { hit: false }, {}, { thought: 'CORRECT_BOT_REPLY', thought_prob: 0.9, action: 'AUTO_CORRECT_FACT', auto_conf: 0.9 });
+  assert.notEqual(rCoffee.verdict, 'CORRECTED_CARD', '"Nie piję kawy, tylko herbatę." MUST NOT overwrite card!');
+  assert.equal(rCoffee.learn_op, null, '"Nie piję kawy, tylko herbatę." MUST NOT save a junk card!');
+  const rGates = resolveTurn('Nie trzy, tylko cztery bramy.', stCard, { hit: false }, {}, { thought: 'CORRECT_BOT_REPLY', thought_prob: 0.9, action: 'AUTO_CORRECT_FACT', auto_conf: 0.9 });
+  assert.equal(rGates.verdict, 'CORRECTED_CARD', 'Real contrast correction matching reply stem MUST work!');
+  const rPomylka = resolveTurn('Pomyłka, kod to Wiatr.', stCard, { hit: false }, {}, { thought: 'TEACH_FACT_OR_DEF', thought_prob: 0.9, action: 'AUTO_LEARN_FACT', auto_conf: 0.9 });
+  assert.equal(rPomylka.verdict, 'CORRECTED_CARD', '"Pomyłka, ..." marker MUST trigger correction!');
+  const rNoQ = resolveTurn('a kiedy Iga ma urodziny', stCard, { hit: false }, {}, { thought: 'TEACH_FACT_OR_DEF', thought_prob: 0.9, action: 'AUTO_LEARN_FACT', auto_conf: 0.9 });
+  assert.equal(rNoQ.verdict, 'KB_MISS', 'Question without "?" starting with "a kiedy" MUST be treated as question!');
+}
+{
+  const sInt = 'Interesuję się muzyką i mieszkam w Pile.';
+  const { tokens } = extractNerFeatures(sInt);
+  // Simulate token "muzyką"(2)=INTEREST, "i"(3)=O, "mieszkam"(4)=O (STOP_WORD!)
+  assert.equal(decodeNerFacts(sInt, tokens, mockNerLogits(tokens.length, { 2: 4 })).interest, 'muzyką', 'Trailing "i" before stopword MUST NOT stick to interest!');
+}
+
+console.log('test_review_regressions PASSED (ALL P0/P1/P2 findings from claude-aim rev#1640/#1645/#1654 & codex verified!)');

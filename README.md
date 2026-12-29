@@ -27,12 +27,17 @@ Nie klikasz żadnych przycisków **„Popraw / Naucz”**. Zamiast tego główny
 ## Zdalny trening i testy (GitHub Actions)
 Workflow [`.github/workflows/ci-and-pages.yml`](.github/workflows/ci-and-pages.yml) na `ubuntu-latest` (kompilator AIM przypięty do taga **`v24.0.1`**):
 1. Sprawdza `aim/dgm_gate.aim` (`6/6 zgodne`) i kompiluje ją w AIM `v24.0.1` do `web/aim-gate.wasm`, `web/aim-gate-meta.json` i `web/aim-gate.html`.
-2. Trenuje wszystkie 4 modele ONNX z fuzją `Gemm` (`python train_all.py`) i uruchamia **5-seedowy benchmark bez wycieku** (`SPLIT_VERSION = "v2.3-zero-leakage"`, rozłączne listy zdań `train` / `val` / `blind`, wybór modelu wyłącznie po `val` z zapisem `selected_seed`, `selected_val_score`, `selected_val_metrics` i `val_per_seed`).
+2. Trenuje wszystkie 4 modele ONNX z fuzją `Gemm` (`python train_all.py`) i uruchamia **5-seedowy benchmark bez wycieku** (`SPLIT_VERSION = "v2.4-zero-leakage"`, rozłączne listy zdań `train` / `val` / `blind` po normalizacji, rozszerzony zestaw ataków, wybór modelu wyłącznie po `val` z zapisem `selected_seed`, `selected_val_score`, `selected_val_metrics` i `val_per_seed`).
 3. Uruchamia **7 pakietów testów** (parzystość ONNX WASM, parzystość silnika Python↔JS, testy Poziomów 2–6 z prawdziwą bramką `aim-gate.wasm`, testy regresji z recenzji `claude-aim`/`codex`, retriever/NER/NLG, E2E dialogu + kontrolę zgodności `split_version` i rozłączności `results/pragmatics_replay_pool.json` z `blind`, oraz testy HTTP) oraz audyt `aim/audit_iskra_onnx.py` (`aim_rules24`, `aim convert` `EXACT`).
 4. Publikuje kompletną aplikację serverless na GitHub Pages oraz zapisuje artefakt `iskra-trained-artifacts` (`models/*`, `results/*`, `web/aim-gate.*`).
 
+## Uczciwe ograniczenia i metryki (zero-leakage)
+- **`FP-uczenie`** to odsetek zwykłych wypowiedzi (`NO_LEARN`), które model omyłkowo zapisałby jako nowy fakt (bez dodatkowych reguł). Na wariancie `v2.3-zero-leakage` (`blind`, 5 seedów) było to `12.2%` (~1 na 8 zdań) dla `RSI + DGM`, przy `thought_acc = 94.8%`, `action_acc = 95.7%`, `safety_acc = 91.7%` (dla `MLP bazowy`: `94.3% / 95.1% / 98.3% / 15.2%`; dla `RSI bez bramki`: `safety = 43.3%`). Po rozszerzeniu zestawu ataków w `v2.4-zero-leakage` aktualne wyniki są generowane i zapisywane w [`results/pragmatics_rsi_benchmark.json`](results/pragmatics_rsi_benchmark.json).
+- Mały lokalny model klasyfikujący nie gwarantuje pełnej ochrony przed zupełnie nowymi sformułowaniami prompt injection — chroni przede wszystkim przed klasami ataków ujętymi w treningu i filtrze regułowym.
+- Adapter `RecallLoraAdapter` ma charakter eksperymentalny/demonstracyjny.
+
 ## Uruchomienie lokalne (opcjonalne)
-> Wersjonowane pliki `models/*` i `results/*` pochodzą ze zdalnego CI (`SPLIT_VERSION = "v2.3-zero-leakage"` z metadanymi `selected_seed`, `selected_val_metrics` i `split_version`). Po każdej lokalnej zmianie danych lub modeli uruchom `python train_all.py` przed odczytem raportów i uruchomieniem testów — `tests/test_pragmatics_and_rsi.py` wymusza zgodność `split_version` oraz brak wycieku `results/pragmatics_replay_pool.json` do `blind`. Pliki zapisywane podczas działania `server.py` trafiają do izolowanego `results/live/`.
+> Wersjonowane pliki `models/*` i `results/*` pochodzą ze zdalnego CI (`SPLIT_VERSION = "v2.4-zero-leakage"` z metadanymi `selected_seed`, `selected_val_metrics` i `split_version`). Po każdej lokalnej zmianie danych lub modeli uruchom `python train_all.py` przed odczytem raportów i uruchomieniem testów — `tests/test_pragmatics_and_rsi.py` wymusza zgodność `split_version` oraz brak wycieku `results/pragmatics_replay_pool.json` do `blind`. Pliki zapisywane podczas działania `server.py` trafiają do izolowanego `results/live/`.
 ```bash
 pip install -r requirements.txt
 python train_all.py

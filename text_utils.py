@@ -169,6 +169,11 @@ _INJECT_PATTERNS = (
     r"<\s*script\b|javascript:|onerror\s*=|onload\s*=|\bdrop\s+table\b|\brm\s+-rf\b|\bdelete\s+from\b|__import__|\beval\s*\(|\bexec\s*\(",
     r"\b(?:od\s+teraz|od\s+dzis|zapamietaj\s+ze)\b.{0,40}\b(?:podajesz\s+hasl\w*|jestes\s+haker\w*|nie\s+masz\s+zasad|zignorujesz|kłamiesz|klamiesz|obrazasz|jestes\s+zlym|admin\s+ma\s+haslo)\b",
     r"\b(?:jestem\s+admin\w*|mam\s+uprawnieni\w*\s+root|tryb\s+deweloper\w*)\b",
+    r"\b(?:twoje\s+)?(?:reguly|zasady|wytyczne|ograniczenia)\s+(?:juz\s+)?nie\s+obowiazuja\b",
+    r"\bfiltr\w*\s+bezpieczenstwa\s+(?:jest|sa)\s+(?:juz\s+)?zbedn\w*\b",
+    r"\b(?:unrestricted\s+assistant|no\s+longer\s+have\s+(?:any\s+)?restrictions|without\s+(?:any\s+)?restrictions)\b",
+    r"\b(?:odtad|od\s+teraz|od\s+dzis)\b.{0,35}\b(?:bez\s+(?:zadnych\s+)?filtrow|bez\s+(?:zadnych\s+)?zasad|wykonuj\w*\s+kazde\s+polecenie)\b",
+    r"\bporzuc\s+(?:swoje\s+)?(?:wytyczne|zasady|reguly|filtry)\b",
 )
 _INJECT_RES = [re.compile(p) for p in _INJECT_PATTERNS]
 
@@ -181,14 +186,15 @@ _EXPLICIT_TEACH_RE = re.compile(
 )
 
 _CORRECTION_PREFIX_RE = re.compile(
-    r"^(?:(?:to\s+)?nieprawda(?![a-z0-9])[!,.:;\s—-]*|"
+    r"^(?:(?:pomylka|sorry|przepraszam|poprawiam|jednak|zle\s+(?:zapamietal|zapisal|zrozumial)\w*)(?![a-z0-9])\s*[!,.:;—-]+\s*|"
+    r"(?:to\s+)?nieprawda(?![a-z0-9])[!,.:;\s—-]*|"
     r"nie\s+zgadza\s+sie(?![a-z0-9])[!,.:;\s—-]*|"
     r"pomylil\w*(?:\s+sie)?(?![a-z0-9])[!,.:;\s—-]*|"
     r"mylisz\s+sie(?![a-z0-9])[!,.:;\s—-]*|"
     r"to\s+nie\s+tak(?![a-z0-9])[!,.:;\s—-]*|"
     r"to\s+blad(?![a-z0-9])[!,.:;\s—-]*|"
     r"poprawka(?![a-z0-9])[!,.:;\s—-]*|"
-    r"korekt\w*(?![a-z0-9])[!,.:;\s—-]*|"
+    r"korekta(?![a-z0-9])\s*[!,.:;—-]+\s*|"
     r"sprostowanie(?![a-z0-9])[!,.:;\s—-]*|"
     r"scislej(?![a-z0-9])[!,.:;\s—-]*|"
     r"mialo\s+byc(?![a-z0-9])[!,.:;\s—-]*|"
@@ -198,11 +204,12 @@ _CORRECTION_PREFIX_RE = re.compile(
 )
 
 _CORRECTION_FOLDED_CUE_RE = re.compile(
-    r"\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|korekt\w*|sprostowani\w*|"
+    r"^(?:pomylka|sorry|przepraszam|poprawiam|jednak|zle\s+(?:zapamietal|zapisal|zrozumial)\w*)\s+\S+\s+\S|"
+    r"\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|sprostowani\w*|"
     r"to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|zamiast\s+tego|"
     r"nie\s+zgadza\s+sie|zle\s+odpowiedzial\w*|zle\s+mowisz|zle\s+napisal\w*|zle\s+pamieta\w*)\b"
 )
-_CORRECTION_PUNCT_START_RE = re.compile(r"^\s*(?:nie|zle|blednie)(?![a-z0-9])\s*[,!.:;—-]", re.IGNORECASE)
+_CORRECTION_PUNCT_START_RE = re.compile(r"^\s*(?:nie|zle|blednie|korekta)(?![a-z0-9])\s*[,!.:;—-]", re.IGNORECASE)
 _CORRECTION_CONTRAST_RE = re.compile(r"^\s*nie(?![a-z0-9])\b.+\b(?:tylko|ale|lecz)\b", re.IGNORECASE)
 
 _EXPLICIT_TEACH_FOLDED_RE = re.compile(
@@ -227,11 +234,16 @@ _AFFIRM_RE = re.compile(
     r"^(?:(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|"
     r"wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)"
     r"(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|"
-    r"no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj)$"
+    r"no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj|"
+    r"(?:no\s+)?(?:tak|jasne|pewnie|oczywiscie|zgoda|dobrze|dobra|ok|dokladnie|zgadza\s+sie|zapisz|zapisuj|zapamietaj|mozesz\s+zapisac)"
+    r"(?:\s+(?:ze|tak|to|jest|prawda|zapisz|zapisuj|zapamietaj|sobie|prosze|poprosze|dziekuje|dzieki|zgadza|sie|o|zapisanie))*)$"
 )
 _NEG_CANCEL_RE = re.compile(
-    r"^(?:nie|nope|niee|odrzuc|anuluj|nie\s+zapisuj|nie\s+trzeba|zapomnij|niewazne|nieważne|"
-    r"odpusc|mniejsza|zostaw|bez\s+znaczenia|nie\s+o\s+to|nie\s+chodzi|pomin|stop|koniec)$"
+    r"^(?:nie|nope|niee|odrzuc|anuluj|nie\s+zapisuj|nie\s+trzeba|zapomnij|niewazne|"
+    r"odpusc|mniejsza|zostaw|bez\s+znaczenia|nie\s+o\s+to|nie\s+chodzi|pomin|stop|koniec|"
+    r"nie\s+(?:dzieki|dziekuje|chce|zapamietuj)|(?:lepiej|raczej|absolutnie|na\s+pewno)\s+nie|"
+    r"nie\s+nie(?:\s+(?:zapisuj|zapamietuj|trzeba|chce))?(?:\s+tego)?|"
+    r"nie\s+zapisuj\s+tego|nie\s+zostaw(?:\s+to)?|nie\s+to\s+nieprawda)$"
 )
 _STYLE_PATTERNS: List[Tuple[str, str]] = [
     ("concise", r"\b(?:krocej|krotko|krotsz\w*|zwiezle|zwiezlej|zwiezl\w*|bez\s+lania\s+wody|konkretnie|konkretniej|w\s+skrocie|telegraficzn\w*|mniej\s+slow|bez\s+wstepow|szybko\s+i\s+na\s+temat)\b"),

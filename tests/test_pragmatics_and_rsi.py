@@ -27,6 +27,7 @@ def _softmax(z: np.ndarray) -> np.ndarray:
 
 
 def test_zero_leakage_splits() -> None:
+    from text_utils import fold_pl
     from pragmatics_data import (
         SPLIT_VERSION,
         TRAIN_TOPICS, VAL_TOPICS, BLIND_TOPICS,
@@ -44,6 +45,13 @@ def test_zero_leakage_splits() -> None:
     assert not (tr_all & va_all), f"Leakage train∩val: {list(tr_all & va_all)[:5]}"
     assert not (va_all & bl_all), f"Leakage val∩blind: {list(va_all & bl_all)[:5]}"
 
+    tr_norm = {fold_pl(x) for x in tr_all}
+    va_norm = {fold_pl(x) for x in va_all}
+    bl_norm = {fold_pl(x) for x in bl_all}
+    assert not (tr_norm & bl_norm), f"Normalized leakage train∩blind: {list(tr_norm & bl_norm)[:5]}"
+    assert not (tr_norm & va_norm), f"Normalized leakage train∩val: {list(tr_norm & va_norm)[:5]}"
+    assert not (va_norm & bl_norm), f"Normalized leakage val∩blind: {list(va_norm & bl_norm)[:5]}"
+
     pool_path = os.path.join(ROOT, "results", "pragmatics_replay_pool.json")
     with open(pool_path, "r", encoding="utf-8") as f:
         pool = json.load(f)
@@ -55,7 +63,7 @@ def test_zero_leakage_splits() -> None:
     saved_val = {s["text"] for s in (pool.get("val") or [])}
     assert not (saved_anchors & bl_all), f"Leakage saved anchors∩blind: {list(saved_anchors & bl_all)[:5]}"
     assert not (saved_val & bl_all), f"Leakage saved val∩blind: {list(saved_val & bl_all)[:5]}"
-    print(f"Zero-leakage split check PASSED (5 seeds, 0 text overlap across train/val/blind & replay pool, {SPLIT_VERSION}).")
+    print(f"Zero-leakage split check PASSED (5 seeds, 0 raw & normalized overlap across train/val/blind & replay pool, {SPLIT_VERSION}).")
 
 
 def test_benchmark_results() -> None:

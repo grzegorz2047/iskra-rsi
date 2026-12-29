@@ -1,6 +1,6 @@
 // Poziom 2+3: Graf Wiedzy (trójki), Multi-Hop Solver 1/2/3-Hop, fleksja polska,
 // koreferencja, wykrywanie sprzeczności i wizualizacja SVG.
-import { foldPl, stripExplicitTeachPrefix } from './text_utils.mjs';
+import { foldPl, stripExplicitTeachPrefix, hasCorrectionPrefix, stripCorrectionPrefix } from './text_utils.mjs?v=8';
 
 export function createEmptyGraph() {
   return { triples: [], conflicts: [] };
@@ -74,6 +74,21 @@ export function subjectMatches(a, b) {
   return true;
 }
 
+function differsByA(a, b) {
+  const typeRx = /^(projekt|aplikacja|firma|zespol|system|modul)\w*\s/;
+  if (typeRx.test(`${foldPl(normSubj(a))} `) || typeRx.test(`${foldPl(normSubj(b))} `)) return false;
+  const x = foldPl(a);
+  const y = foldPl(b);
+  return x !== y && (`${x}a` === y || `${y}a` === x);
+}
+
+function typeClash(a, b) {
+  const getType = (s) => (foldPl(normSubj(s)).match(/^(projekt|aplikacja|firma|zespol|system|modul)\w*\s/) || [])[1];
+  const x = getType(a);
+  const y = getType(b);
+  return Boolean(x && y && x !== y);
+}
+
 function splitClauses(rawText) {
   const s = String(rawText ?? '').trim();
   if (!s) return [];
@@ -83,9 +98,9 @@ function splitClauses(rawText) {
     .filter((x) => x.length >= 5);
 }
 
-const LEADER_ROLE_NOM = '(?:liderem|liderk[aą]|szefem|szefow[aą]|twórcą|tworca|twórczynią|tworczynia|autorem|autork[aą]|właścicielem|wlascicielem|właścicielk[aą]|wlascicielk[aą]|opiekunem|opiekunk[aą])';
-const LEADER_ROLE_GEN = '(?:lidera|liderki|szefa|szefowej|twórcy|tworcy|twórczyni|tworczyni|autora|autorki|właściciela|wlasciciela|właścicielki|wlascicielki|opiekuna|opiekunki)';
-const LEADER_ROLE_ANY = '(?:lider|liderk[aąi]|szef|szefow[aą]|szefowej|twórca|tworca|twórczyni|tworczyni|autor|autork[aąi]|właściciel|wlasciciel|właścicielk[aąi]|wlascicielk[aąi]|opiekun|opiekunk[aąi])';
+const LEADER_ROLE_NOM = '(?:liderem|liderk[aą]|szefem|szefow[aą]|kierownikiem|kierowniczk[aą]|prezesem|prezesk[aą]|twórcą|tworca|twórczynią|tworczynia|autorem|autork[aą]|właścicielem|wlascicielem|właścicielk[aą]|wlascicielk[aą]|opiekunem|opiekunk[aą])';
+const LEADER_ROLE_GEN = '(?:lidera|liderki|szefa|szefowej|kierownika|kierowniczki|prezesa|prezeski|twórcy|tworcy|twórczyni|tworczyni|autora|autorki|właściciela|wlasciciela|właścicielki|wlascicielki|opiekuna|opiekunki)';
+const LEADER_ROLE_ANY = '(?:lider|liderk[aąi]|szef|szefow[aą]|szefowej|kierownik|kierowniczk[aąi]|prezes|prezesk[aąi]|twórca|tworca|twórczyni|tworczyni|autor|autork[aąi]|właściciel|wlasciciel|właścicielk[aąi]|wlascicielk[aąi]|opiekun|opiekunk[aąi])';
 
 function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
   let raw = String(clause ?? '').trim().replace(/[.!?]+$/, '');
@@ -95,9 +110,13 @@ function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
   raw = stripExplicitTeachPrefix(raw).trim();
   if (!raw) return null;
 
-  // Reject negations, indirect questions, and hypotheticals in the graph!
+  // Strip correction prefix BEFORE negation check so "Nie, Wiesława mieszka w Płocku." updates the graph!
+  if (hasCorrectionPrefix(raw)) raw = stripCorrectionPrefix(raw).trim();
+  if (!raw) return null;
+
+  // Reject negations, indirect questions, hearsay, conditionals, and hypotheticals in the graph!
   const fc = foldPl(raw);
-  if (/\b(?:nie|czy|moze|gdyby|zalozmy|chyba|ciekawe|wyobraz)\b/.test(fc)) return null;
+  if (/\b(?:nie|czy|moze|gdyby|zalozmy|chyba|ciekawe|wyobraz|podobno|prawdopodobnie|powiedzmy|jesli|jezeli|niby|slyszalem|slyszalam)\b/.test(fc)) return null;
 
   const make = (subject, relation, value) => {
     const s = normSubj(subject || fallbackSubject);
@@ -173,7 +192,7 @@ export function upsertTriples(graph, newTriples) {
   const added = [];
   const conflicts = [];
   for (const t of newTriples || []) {
-    const idx = g.triples.findIndex((x) => subjectMatches(x.subject, t.subject) && x.relation === t.relation);
+    const idx = g.triples.findIndex((x) => subjectMatches(x.subject, t.subject) && !differsByA(x.subject, t.subject) && !typeClash(x.subject, t.subject) && x.relation === t.relation);
     if (idx >= 0) {
       const prev = g.triples[idx];
       if (subjKey(prev.value) !== subjKey(t.value)) {
@@ -199,7 +218,9 @@ export function upsertTriples(graph, newTriples) {
 
 function findTriplesFor(graph, subjectQuery, relation = null) {
   const all = (graph?.triples || []).filter((t) => !relation || t.relation === relation);
-  const exact = all.filter((t) => subjectMatches(t.subject, subjectQuery));
+  const same = all.filter((t) => foldPl(t.subject) === foldPl(normSubj(subjectQuery)));
+  if (same.length) return same;
+  const exact = all.filter((t) => subjectMatches(t.subject, subjectQuery) && !typeClash(t.subject, subjectQuery));
   if (exact.length) return exact;
 
   // Unique-partial fallback for queries like "Kowalska" -> "Tatiana Kowalska",
@@ -314,11 +335,42 @@ export function answerMultiHop(query, graph, activeTopics = []) {
   for (const dr of directRules) {
     m = raw.match(dr.rx);
     if (m) {
-      const h = findTriplesFor(graph, m[1], dr.rel)[0];
+      let h = findTriplesFor(graph, m[1], dr.rel)[0];
       if (h) return { answer: dr.fmt(h), path: formatChainPath([h]), hops: 1, subject: h.subject };
+      if (dr.rel === 'miasto' && /gdzie\s+pracuje/i.test(raw)) {
+        h = findTriplesFor(graph, m[1], 'firma')[0];
+        if (h) return { answer: `**${h.subject}** pracuje w: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
+      }
     }
   }
   return null;
+}
+
+export function applyShortCorrectionToGraph(graph, subjectTitle, newReply) {
+  if (!graph || !Array.isArray(graph.triples) || !graph.triples.length || !subjectTitle) {
+    return { graph, updated: false, conflicts: [] };
+  }
+  const clean = cleanVal(newReply);
+  if (!clean || clean.length < 2) return { graph, updated: false, conflicts: [] };
+  const matches = findTriplesFor(graph, subjectTitle, null);
+  if (!matches.length) return { graph, updated: false, conflicts: [] };
+
+  let target = null;
+  let newVal = clean;
+  const placeMatch = clean.match(/^(?:w|we|z|ze)\s+(.{2,40})$/i);
+  if (placeMatch) {
+    target = matches.find((t) => t.relation === 'miasto') || null;
+    if (target) newVal = cleanVal(placeMatch[1]);
+  }
+  if (!target && /\d/.test(clean)) {
+    target = matches.find((t) => t.relation === 'budzet') || matches.find((t) => t.relation === 'termin') || null;
+  }
+  if (!target && matches.length === 1) {
+    target = matches[0];
+  }
+  if (!target) return { graph, updated: false, conflicts: [] };
+  const up = upsertTriples(graph, [{ subject: target.subject, relation: target.relation, value: newVal, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) }]);
+  return { graph: up.graph, updated: up.conflicts.length > 0 || up.added.length > 0, conflicts: up.conflicts };
 }
 
 export function resolveCoreferenceAndAppend(rawText, activeTopics = [], cards = []) {
