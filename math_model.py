@@ -126,7 +126,7 @@ def decode_math_logits(logits: np.ndarray) -> Dict[str, Any]:
 
 
 def make_disjoint_splits(
-    max_train_per_op: int = 3000,
+    max_train_per_op: int = 6000,
     test_per_op: int = 500,
     seed: int = 42,
 ) -> Tuple[List[Tuple[int, str, int]], List[Tuple[int, str, int]]]:
@@ -246,11 +246,11 @@ def export_math_onnx(params: Dict[str, np.ndarray], onnx_path: str) -> int:
 def train_math(
     out_models_dir: Optional[str] = None,
     out_results_dir: Optional[str] = None,
-    max_train_per_op: int = 3000,
+    max_train_per_op: int = 6000,
     test_per_op: int = 500,
-    epochs: int = 60,
+    epochs: int = 110,
     batch_size: int = 128,
-    lr: float = 0.008,
+    lr: float = 0.01,
     seed: int = 42,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
