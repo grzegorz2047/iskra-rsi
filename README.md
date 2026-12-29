@@ -24,6 +24,11 @@ Nie klikasz żadnych przycisków **„Popraw / Naucz”**. Zamiast tego główny
 - **`Iskra-NER`** (`models/chat_ner.onnx`, `192→64→5`) — ekstraktor profilu użytkownika (`O / NAME / ORIGIN / ROLE / INTEREST`, fuzja `Gemm`).
 - **`Iskra-Voice`** (`models/chat_nlg.onnx`, `112→64→(6,4,5,5)`) — kompozytor stylu (`balanced`, `concise`, `warm`, `formal`, `detailed`) z rotacją anty-powtórzeniową (fuzja `Gemm`).
 
+## Narzędzia agenta (`tool_use: dictionary_lookup`)
+- Iskra posiada wbudowane, w 100% lokalne narzędzie **`dictionary_lookup`** ([`web/tools_runtime.mjs`](web/tools_runtime.mjs)), działające na 27 leniwie ładowanych shardach JSON (`dict/a.json .. dict/z.json`, `dict/_.json` + `dict/manifest.json`) — **zero zewnętrznych zapytań API w przeglądarce** (100% same-origin pod CSP `'self'`).
+- **Źródło danych na GitHub Pages:** pełny **Wikisłownik PL** (`plwiktionary` z [`kaikki.org`](https://kaikki.org/dictionary/downloads/pl/pl-extract.jsonl.gz), licencja **CC BY-SA 4.0**), budowany automatycznie w zdalnym CI skryptem [`tools/build_pl_dictionary.py`](tools/build_pl_dictionary.py) i buforowany przez `actions/cache`. W repozytorium znajduje się lekki słownik bazowy (`web/dict/`, ~156 haseł / 29,5 KB).
+- **Kiedy się uruchamia:** jawnie (np. *„Co oznacza słowo oksymoron?”*, *„Sprawdź w słowniku prozelita”*, `/slownik ...`) oraz autonomicznie jako fallback przy `KB_MISS` dla pojedynczych/krótkich terminów (pomijając nazwy projektów, firm i prompt injection). Każde znalezienie pokazuje pasek `🔧 tool_use` i przycisk **`📌 Zapisz w pamięci`**.
+
 ## Zdalny trening i testy (GitHub Actions)
 Workflow [`.github/workflows/ci-and-pages.yml`](.github/workflows/ci-and-pages.yml) na `ubuntu-latest` (kompilator AIM przypięty do taga **`v24.0.1`**):
 1. Sprawdza `aim/dgm_gate.aim` (`6/6 zgodne`) i kompiluje ją w AIM `v24.0.1` do `web/aim-gate.wasm`, `web/aim-gate-meta.json` i `web/aim-gate.html`.

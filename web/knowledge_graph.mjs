@@ -1,6 +1,6 @@
 // Poziom 2+3: Graf Wiedzy (trójki), Multi-Hop Solver 1/2/3-Hop, fleksja polska,
 // koreferencja, wykrywanie sprzeczności i wizualizacja SVG.
-import { foldPl, stripExplicitTeachPrefix, hasCorrectionPrefix, stripCorrectionPrefix } from './text_utils.mjs?v=8';
+import { foldPl, stripExplicitTeachPrefix, hasCorrectionPrefix, stripCorrectionPrefix } from './text_utils.mjs?v=10';
 
 export function createEmptyGraph() {
   return { triples: [], conflicts: [] };

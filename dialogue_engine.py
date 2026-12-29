@@ -144,11 +144,18 @@ def _looks_like_smalltalk_short(text: str) -> bool:
 
 def _has_memory_query_cue(text: str) -> bool:
     f = fold_pl(text)
+    if re.match(r"^co(?:\s+(?:juz|teraz|obecnie))?\s+wiesz$", f):
+        return True
     return any(p in f for p in (
         "co o mnie wiesz", "co pamietasz", "czego sie nauczyles", "czego sie nauczylas",
         "pokaz moj profil", "moj profil", "jakie fakty zapamietales", "co masz w pamieci",
         "jakie aliasy", "lista kart", "przypomnij mi moje dane", "pamietasz jak mam na imie",
         "skad pochodze", "czym sie zajmuje", "jakie mam zainteresowania",
+        "jaka masz wiedze", "jaka wiedze posiadasz", "jaka wiedze masz",
+        "co masz w bazie wiedzy", "co jest w bazie wiedzy", "pokaz baze wiedzy",
+        "pokaz swoja wiedze", "jakie tematy znasz", "jakie masz fakty",
+        "jakie masz karty", "ile masz kart", "ile kart pamietasz",
+        "jakie masz informacje", "o czym mozesz rozmawiac",
     ))
 
 
@@ -188,6 +195,7 @@ def _build_memory_summary(state: Dict[str, Any]) -> str:
     ucards = state.get("user_cards_summary") or []
 
     lines = ["Oto co aktualnie pamiętam:"]
+    lines.append("• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA) + lokalny słownik definicji (`tool_use: dictionary_lookup`).")
     lines.append(f"• **Twój profil:** {', '.join(pf_bits) if pf_bits else 'jeszcze pusty'}.")
     lines.append(f"• **Styl odpowiedzi:** {style_pl}.")
     if aliases:

@@ -31,6 +31,9 @@ const cases = [
   { text: 'Nie piję kawy, tylko herbatę.', recall: { hit: false }, ner: {}, prag: { thought: 'CORRECT_BOT_REPLY', thought_prob: 0.88, action: 'AUTO_CORRECT_FACT', auto_conf: 0.88 } },
   { text: 'Pomyłka, kod to Wiatr.', recall: { hit: false }, ner: {}, prag: { thought: 'TEACH_FACT_OR_DEF', thought_prob: 0.85, action: 'AUTO_LEARN_FACT', auto_conf: 0.85 } },
   { text: 'a kiedy Iga ma urodziny', recall: { hit: false }, ner: {}, prag: { thought: 'TEACH_FACT_OR_DEF', thought_prob: 0.8, action: 'AUTO_LEARN_FACT', auto_conf: 0.8 } },
+  { text: 'Jaką masz wiedzę?', recall: { hit: false }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'Co wiesz?', recall: { hit: false }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'Co wiesz o projekt Feniks?', recall: { hit: false }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
 ];
 
 // Run Python mirror on identical sequence

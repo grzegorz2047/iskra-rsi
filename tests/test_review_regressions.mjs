@@ -376,4 +376,16 @@ assert.equal(isClearNegative('Nie zapamiętuj'), true);
   assert.ok(rStyle.ok && rStyle.accepted && rStyle.truncated === false && rStyle.status.style_pref === 'concise');
 }
 
+// Screenshot fix: "Jaką masz wiedzę?" & "Co wiesz?" MUST return MEMORY_SUMMARY (NOT KB_MISS!),
+// while "Co wiesz o projekt Feniks?" stays a normal KB_MISS question.
+{
+  const rMem1 = resolveTurn('Jaką masz wiedzę?', newChatState(), { hit: false }, {}, { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 });
+  assert.equal(rMem1.verdict, 'MEMORY_SUMMARY');
+  assert.ok(rMem1.core_reply.includes('32 wbudowane karty'));
+  const rMem2 = resolveTurn('Co wiesz?', newChatState(), { hit: false }, {}, { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 });
+  assert.equal(rMem2.verdict, 'MEMORY_SUMMARY');
+  const rNotMem = resolveTurn('Co wiesz o projekt Feniks?', newChatState(), { hit: false }, {}, { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 });
+  assert.equal(rNotMem.verdict, 'KB_MISS');
+}
+
 console.log('test_review_regressions PASSED (ALL P0/P1/P2 findings from claude-aim rev#1640/#1645/#1654/#1659 & codex verified!)');

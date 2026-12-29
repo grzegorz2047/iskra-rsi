@@ -305,3 +305,40 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   .roadmap-column { padding: 12px 10px; }
   .roadmap-card { padding: 14px; }
 }
+
+.tool-trace-badge {
+  display: inline-block;
+  max-width: 100%;
+  margin-bottom: 7px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.35;
+  word-break: break-word;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.55);
+  color: #cbd5e1;
+}
+.tool-trace-found {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(14, 116, 144, 0.18);
+  color: #bae6fd;
+}
+.tool-trace-miss {
+  border-color: rgba(251, 191, 36, 0.4);
+  background: rgba(180, 83, 9, 0.16);
+  color: #fde68a;
+}
+.tool-pin-btn {
+  margin-top: 8px;
+  padding: 5px 10px;
+  min-height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.15);
+  color: #e0e7ff;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.tool-pin-btn:hover:not(:disabled) { background: rgba(99, 102, 241, 0.28); }
+.tool-pin-btn:disabled { opacity: 0.65; cursor: default; }

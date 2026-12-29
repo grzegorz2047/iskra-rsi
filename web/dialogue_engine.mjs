@@ -14,7 +14,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=8';
+} from './text_utils.mjs?v=10';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -112,11 +112,17 @@ function looksLikeSmalltalkShort(text) {
 
 function hasMemoryQueryCue(text) {
   const f = foldPl(text);
+  if (/^co(?:\s+(?:juz|teraz|obecnie))?\s+wiesz$/.test(f)) return true;
   return [
     'co o mnie wiesz', 'co pamietasz', 'czego sie nauczyles', 'czego sie nauczylas',
     'pokaz moj profil', 'moj profil', 'jakie fakty zapamietales', 'co masz w pamieci',
     'jakie aliasy', 'lista kart', 'przypomnij mi moje dane', 'pamietasz jak mam na imie',
     'skad pochodze', 'czym sie zajmuje', 'jakie mam zainteresowania',
+    'jaka masz wiedze', 'jaka wiedze posiadasz', 'jaka wiedze masz',
+    'co masz w bazie wiedzy', 'co jest w bazie wiedzy', 'pokaz baze wiedzy',
+    'pokaz swoja wiedze', 'jakie tematy znasz', 'jakie masz fakty',
+    'jakie masz karty', 'ile masz kart', 'ile kart pamietasz',
+    'jakie masz informacje', 'o czym mozesz rozmawiac',
   ].some((p) => f.includes(p));
 }
 
@@ -144,6 +150,7 @@ function buildMemorySummary(state) {
   const ucards = state.user_cards_summary || [];
 
   const lines = ['Oto co aktualnie pamiętam:'];
+  lines.push('• **Wiedza bazowa:** 32 wbudowane karty (m.in. zasady Iskry, stolice, nauki ścisłe, Python/ONNX/WASM/LoRA) + lokalny słownik definicji (`tool_use: dictionary_lookup`).');
   lines.push(`• **Twój profil:** ${bits.length ? bits.join(', ') : 'jeszcze pusty'}.`);
   lines.push(`• **Styl odpowiedzi:** ${stylePl}.`);
   if (aliases.length) {
