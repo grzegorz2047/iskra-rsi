@@ -4,9 +4,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newChatState, resolveTurn } from '../web/dialogue_engine.mjs';
 
+import { existsSync } from 'node:fs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const PY = 'C:\\Users\\grzeg\\Documents\\TrinityXOne\\aim\\.venv\\Scripts\\python.exe';
+const WIN_VENV = 'C:\\Users\\grzeg\\Documents\\TrinityXOne\\aim\\.venv\\Scripts\\python.exe';
+const PY = process.env.PYTHON || (process.platform === 'win32' && existsSync(WIN_VENV) ? WIN_VENV : (process.platform === 'win32' ? 'python' : 'python3'));
 
 const cases = [
   { text: 'Hej', recall: { hit: false }, ner: {}, prag: { thought: 'SMALLTALK_OR_ACK', thought_prob: 0.92, action: 'NO_LEARN', auto_conf: 0.04 } },

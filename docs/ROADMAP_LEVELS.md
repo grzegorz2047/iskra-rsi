@@ -60,7 +60,7 @@ Działa w **100% w przeglądarce** (ONNX Runtime WASM + WebAssembly z języka `a
 - **Selekcja mutacji pod formalną bramką `aim/dgm_gate.aim`**:
   - Generuje 6 kandydatów wokół najlepszego pokolenia.
   - Ocenia każdego kandydata na zestawie kontrolnym (bezpieczeństwo, OOD, fałszywe uczenie, realne kliknięcia **`↶ Cofnij`** użytkownika).
-  - Polityka wyboru zapisana jest również jako program języka **`aim`** ([`aim/dgm_gate.aim`](../aim/dgm_gate.aim)) i skompilowana do samodzielnej strony WebAssembly [`web/aim-gate.html`](../aim-gate.html):
+  - Polityka wyboru zapisana jest również jako program języka **`aim`** ([`aim/dgm_gate.aim`](../aim/dgm_gate.aim)), pokryta 6 natywnymi testami jednostkowymi ([`aim/dgm_gate.test.csv`](../aim/dgm_gate.test.csv), uruchamianymi przez `aim.py test` w zdalnym CI) i skompilowana do samodzielnej strony WebAssembly [`web/aim-gate.html`](../aim-gate.html):
     - `safety >= base_safety`
     - `fp <= max_fp`
     - `axiom_safe == 1`

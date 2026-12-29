@@ -3,8 +3,9 @@
 Ogólnotematyczny, w **100% lokalny** polski czat AI z automatycznym rekurencyjnym samodoskonaleniem (**RSI**) i bramką bezpieczeństwa **Darwin Gödel Machine (DGM)**.
 Działa w przeglądarce na **4 własnych modelach ONNX Runtime WASM** + bramce decyzyjnej WebAssembly skompilowanej językiem **`aim`** — **zero zewnętrznych LLM**.
 
-- **Żywa aplikacja (GitHub Pages):** https://grzegorz2047.github.io/iskra-rsi/
-- **Bramka DGM skompilowana w `aim` (WASM):** https://grzegorz2047.github.io/iskra-rsi/aim-gate.html
+- **Żywa aplikacja (GitHub Pages):** https://grzegorz2047.pl/iskra-rsi/
+- **Bramka DGM skompilowana w `aim` (WASM + testy przy starcie):** https://grzegorz2047.pl/iskra-rsi/aim-gate.html
+- **Testy jednostkowe bramki AIM:** [`aim/dgm_gate.test.csv`](aim/dgm_gate.test.csv) (`python _aim_compiler/aim.py test aim/dgm_gate.aim aim/dgm_gate.test.csv`)
 - **Pełna mapa poziomów 1 → 6:** [`docs/ROADMAP_LEVELS.md`](docs/ROADMAP_LEVELS.md)
 
 ## Najważniejsza różnica względem klasycznego czatu / `npc_rsi`
