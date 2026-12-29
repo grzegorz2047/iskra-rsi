@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Iskra DGM Gate — WebAssembly (AIM)</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f7f6;--card:#fff;--ink:#17211f;--soft:#52615d;--line:#7f918b;--accent:#0b6b57;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1315;--card:#151d20;--ink:#e8f0ed;--soft:#a3b3ae;--line:#5f737c;--accent:#76e0c1;--on:#0d1315}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:28px 18px 48px}
+h1{font-size:32px;line-height:1.2;margin:0 0 20px;overflow-wrap:anywhere}
+h2{font-size:20px;margin:0 0 8px}p{margin:0}
+.soft{color:var(--soft);font-size:15px}
+form{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
+form>div{min-width:0}.wide{grid-column:1/-1}
+label{display:block;font-weight:600;overflow-wrap:anywhere}label span{font-weight:400;color:var(--soft);font-size:15px}
+input,textarea,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:8px 12px}
+input,textarea{width:100%;margin-top:4px}textarea{font-family:ui-monospace,Consolas,monospace;font-size:15px;resize:vertical}
+.top{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.top select{min-height:36px;padding:4px 8px;font-size:15px}
+.measure{display:flex;align-items:end;gap:6px}.measure input{min-width:0}.measure select{max-width:52%}
+.conversion{margin-top:4px;overflow-wrap:anywhere}
+button{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600;padding:0 22px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#result{margin:0 0 24px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font:inherit;font-size:19px}
+#raw{margin-top:12px;overflow-wrap:anywhere}
+.examples{margin-bottom:18px}#check{margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<h1>Iskra DGM Gate — WebAssembly (AIM)</h1>
+<noscript><style>#result{display:none}</style><p>Ta strona wymaga włączonego JavaScriptu.</p></noscript>
+<p class="examples" id="examples" hidden><label for="example">Gotowy przykład</label> <select id="example"></select></p>
+<section id="result" aria-label="Wynik"><div role="status" aria-live="polite"><h2 id="head">Uruchamiam program…</h2><pre id="text"></pre></div><p id="raw" class="soft"></p></section>
+<form id="form" novalidate></form>
+<p id="check" class="soft"></p>
+</main>
+<script>
+'use strict';
+const data={"input":19,"at":24,"output":5,"policy":{"count":16,"objective":"maximize","source":"range"},"resolve":false,"fields":[{"name":"base_val","bytes":1,"count":1,"shape":"","offset":0},{"name":"base_safety","bytes":1,"count":1,"shape":"","offset":1},{"name":"max_fp","bytes":1,"count":1,"shape":"","offset":2},{"name":"val","bytes":1,"count":4,"shape":"4","offset":3},{"name":"safety","bytes":1,"count":4,"shape":"4","offset":7},{"name":"fp","bytes":1,"count":4,"shape":"4","offset":11},{"name":"axiom_safe","bytes":1,"count":4,"shape":"4","offset":15}],"examples":[],"checks":256,"want":[1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,3680267975,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,2802258380,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,3275247972,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,2639801080,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,3112790672,1892028208,1892028208,1892028208,1856279196,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,2375898710,1892028208,1892028208,2461092469,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1918477362,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,532984067,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1283030470,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1850507773,1892028208,1892028208,1892028208,1445487770,1892028208,1892028208,1892028208,2182379732,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,269081697,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,1892028208,331279863,1892028208],"sum":288155928,"wasm":"AGFzbQEAAAABBQFgAAF/AwIBAAUEAQEBAQcQAgZtZW1vcnkCAANydW4AAAq2CAGzCGYBfwF/AX8BfwF/AXwBfQF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX9BASEHQQAhCEEALQATIQlBACEKQQEhCyAJIAtBASALG24hDEECIQ0gDCANQQEgDRtwIQ4gCiAOaiEPIAkgDUEBIA0bbiEQIBAgDUEBIA0bcCERIA8gEWohEkEEIRMgCSATQQEgExtuIRQgFCANQQEgDRtwIRUgEiAVaiEWQQghFyAJIBdBASAXG24hGCAYIA1BASANG3AhGSAWIBlqIRogGiALRiEbQQAtAA8hHCAcIA5sIR0gCiAdaiEeQQAtABAhHyAfIBFsISAgHiAgaiEhQQAtABEhIiAiIBVsISMgISAjaiEkQQAtABIhJSAlIBlsISYgJCAmaiEnICcgC0YhKCAbIChxISlBAC0AByEqICogDmwhKyAKICtqISxBAC0ACCEtIC0gEWwhLiAsIC5qIS9BAC0ACSEwIDAgFWwhMSAvIDFqITJBAC0ACiEzIDMgGWwhNCAyIDRqITVBAC0AASE2IDUgNk4hNyApIDdxIThBAC0ACyE5IDkgDmwhOiAKIDpqITtBAC0ADCE8IDwgEWwhPSA7ID1qIT5BAC0ADSE/ID8gFWwhQCA+IEBqIUFBAC0ADiFCIEIgGWwhQyBBIENqIURBAC0AAiFFIEQgRUwhRiA4IEZxIUdBAC0AAyFIIEggDmwhSSAKIElqIUpBAC0ABCFLIEsgEWwhTCBKIExqIU1BAC0ABSFOIE4gFWwhTyBNIE9qIVBBAC0ABiFRIFEgGWwhUiBQIFJqIVMgUyALaiFUQQAtAAAhVSBUIFVOIVYgRyBWcSFXIFMgDWwhWCBYIDVqIVkgCyAKIFcbIVogWSALQQEgCxtuIVtBgAIhXCBbIFxBASBcG3AhXSBZIFxBASBcG24hXiBeIFxBASBcG3AhX0GAgAQhYCBZIGBBASBgG24hYSBhIFxBASBcG3AhYkGAgIAIIWMgWSBjQQEgYxtuIWQgZCBcQQEgXBtwIWVBAEEAOgAYQQBBADoAGUEAQQA6ABpBAEEAOgAbQQBBADoAHEEAIQIgCARAQYCADA8LIAcEQCACIFo6ABggAkEBaiECCyAHBEAgAiBdOgAYIAJBAWohAgsgBwRAIAIgXzoAGCACQQFqIQILIAcEQCACIGI6ABggAkEBaiECCyAHBEAgAiBlOgAYIAJBAWohAgsgAgsLAQA="};
+
+function setupUnknowns(){
+  data.fields.forEach((f,i)=>{
+    if(!f.domain)return;
+    const field=$('f'+i);
+    if(!data.examples.length)field.value='';
+    field.placeholder='Nie wiem';
+    field.parentElement?.append(node('p','Zakres '+f.domain[0]+'–'+(f.domain[1]-1)+'. Puste pole oznacza brak danych.','soft'));
+  });
+}
+function decide(row){
+  const p=data.policy,k=p.count;
+  memory.set(row);
+  let ids=Array.from({length:k},(_,i)=>i);
+  if(p.source==='list')ids=row.slice(p.offset,p.offset+k);
+  if(p.source==='top'){
+    memory[data.input]=0;engine.run();
+    const scores=new Float32Array(memory.buffer,data.scores,data.classes);
+    ids=Array.from(scores.keys()).sort((a,b)=>scores[b]-scores[a]||a-b).slice(0,k);
+  }
+  let choices=[],best=null,status=0;
+  const view=new DataView(memory.buffer);
+  for(const id of ids){
+    memory[data.input]=id;
+    const code=engine.run();
+    if(code>>>16){status=3;break;}
+    const flag=memory[data.at],cost=view.getUint32(data.at+1,true);
+    if(flag===2)status=1;
+    if(flag!==1)continue;
+    if(best===null||(p.objective==='minimize'?cost<best:cost>best)){choices=[];best=cost;}
+    if(cost===best&&(p.source!=='list'||!choices.includes(id)))choices.push(id);
+  }
+  if(status){choices=[];best=null;}
+  const verdict=status?0:p.source==='range'?(choices.length?2:3):(choices.length?1:0);
+  const output=[verdict,choices.length?Math.min(...choices):0,...[0,8,16,24].map(j=>(best>>>j)&255)];
+  if(data.resolve)output.push(...ids.map(i=>+choices.includes(i)));
+  return {output,length:output.length,status,choices,best};
+}
+function resolveRows(row,missing){
+  const size=missing.reduce((n,f)=>n*(f.domain[1]-f.domain[0]),1);
+  const common=(a,b)=>a===null?b:a.filter(x=>b.includes(x));
+  const rows=[];let all=null;
+  for(let n=0;n<size;n++){
+    let stride=size;
+    for(const f of missing){
+      const [lo,stop]=f.domain;stride/=stop-lo;
+      const value=lo+Math.floor(n/stride)%(stop-lo);
+      for(let j=0;j<f.bytes;j++)row[f.offset+j]=(value>>>(8*j))&255;
+    }
+    const a=decide(row);
+    if(a.status===3)throw Error('Błąd arytmetyczny dla jednego z uzupełnień.');
+    if(a.status){rows.push(null);continue;}
+    const options=a.choices.length?a.choices:[-1];
+    all=common(all,options);rows.push(options);
+  }
+  if(!all)throw Error('Warunek require odrzucił wszystkie uzupełnienia.');
+  if(all.length)return {status:all[0]<0?'INFEASIBLE':'SURE',choices:all};
+  let stride=size,ask=null;
+  for(const f of missing){
+    const [lo,stop]=f.domain,d=stop-lo;
+    stride/=d;
+    if(d===1)continue;
+    const byValue=Array(d).fill(null),counts=Array(d).fill(0);
+    for(let i=0;i<size;i++)if(rows[i]){
+      const v=Math.floor(i/stride)%d;
+      byValue[v]=common(byValue[v],rows[i]);counts[v]++;
+    }
+    const used=counts.flatMap((c,i)=>c?[i]:[]);
+    if(used.length<2)continue;
+    const prefix=[];let left=null,right=null;
+    for(const v of used){left=common(left,byValue[v]);prefix.push(left);}
+    for(let i=used.length-1;i>0;i--){
+      right=common(right,byValue[used[i]]);
+      if(right.length&&prefix[i-1].length)
+        return {status:'SPLIT',field:f.name,threshold:lo+used[i],left:prefix[i-1],right};
+    }
+    let direct=false,linked=false;
+    for(let block=0;block<size;block+=stride*d)for(let k=0;k<stride;k++){
+      let options=null;
+      for(const v of used){
+        const r=rows[block+k+v*stride];
+        if(!!r!==!!rows[block+k+used[0]*stride])linked=true;
+        if(r)options=common(options,r);
+      }
+      if(options&&!options.length)direct=true;
+    }
+    const score=(direct?0:linked?1:2)*(size+1)+Math.max(...counts);
+    if(!ask||ask.score>score)ask={status:'ASK',field:f.name,score};
+  }
+  return ask;
+}
+function displayDecision(row){
+  const missing=[];
+  for(const [i,f] of data.fields.entries())if(f.domain){
+    const val=$('f'+i).value.trim();
+    if(!val)missing.push(f);
+    else if(+val<f.domain[0]||+val>=f.domain[1])return show('Popraw dane',f.name+' poza zakresem.');
+  }
+  const names=x=>x[0]===-1?'brak rozwiązania':'wybór '+x.join(' lub ');
+  if(missing.length){
+    let a;
+    try{a=resolveRows(row,missing);}catch(e){return show('Sprawdź dane',e.message);}
+    if(a.status==='ASK')return show('Potrzebna informacja','Uzupełnij pole „'+a.field+'”.');
+    if(a.status==='SPLIT')return show('Wybór zależy od pola „'+a.field+'”',
+      'Poniżej '+a.threshold+' → '+names(a.left)+'\nOd '+a.threshold+' → '+names(a.right));
+    return show('Wszystkie dopuszczalne uzupełnienia',names(a.choices));
+  }
+  const a=decide(row);
+  if(a.status)return show('Program odrzucił dane','Status '+a.status);
+  if(!a.choices.length)return show(a.output[0]===3?'Brak rozwiązania':'Brak rozstrzygnięcia','');
+  show(a.output[0]===2?'Optimum':'Dopuszczalny wynik','Wybór '+a.output[1]+' · wartość '+a.best,
+       a.choices.length>1?'Równorzędne propozycje: '+a.choices.join(', '):'');
+}
+;
+const $=id=>document.getElementById(id);
+let engine=null,memory;
+
+function node(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e;}
+function show(head,text,raw){$('head').textContent=head;$('text').textContent=text||'';$('raw').textContent=raw||'';}
+function execute(row){
+  if(data.policy)return decide(row);
+  memory.set(row,0);
+  const r=engine.run();
+  return {output:memory.slice(data.at,data.at+data.output),length:r&65535,status:r>>>16};
+}
+// Te same wejścia policzył oryginalny program podczas pakowania.
+function sample(k){
+  const x=new Uint8Array(data.input);
+  let r=(k*7919+13)%65521;
+  for(let i=0;i<x.length;i++){r=(r*171+11213)%65521;x[i]=[r%256,r%4,r%97<20?r%256:0,48+r%10][k%4];}
+  return x;
+}
+function fnv(list){let h=2166136261;for(const v of list)h=Math.imul(h^v,16777619)>>>0;return h;}
+const digest=a=>fnv([...a.output,a.length&255,a.length>>8,a.status]);
+function verify(){
+  let bad=0;
+  data.want.forEach((w,k)=>{bad+=digest(execute(k<data.examples.length?data.examples[k]:sample(k-data.examples.length)))!==w;});
+  return bad;
+}
+
+// Skale to potęgi dziesiątki. Przesuwamy przecinek w napisie bez zaokrąglania.
+function measure(f,i,box,label,field,hint){
+  const units=new Map(f.units),picker=node('select'),line=node('div','','measure');
+  const converted=node('p','','soft conversion');
+  converted.id='c'+i;field.setAttribute('aria-describedby',converted.id);
+  field.inputMode=f.low<0?'text':'decimal';
+  picker.id='u'+i;picker.setAttribute('aria-label',f.name+': jednostka');
+  for(const name of units.keys())picker.append(new Option(name,name));
+  line.append(field);
+  if(units.size>1)line.append(picker);
+  box.append(label,line,converted);$('form').append(box);
+  let unit;
+  const places=u=>String(units.get(u)).length-1;
+  function display(n,u){
+    const p=places(u),t=String(Math.abs(n)).padStart(p+1,'0');
+    const tail=t.slice(t.length-p).replace(/0+$/,'');
+    return (n<0?'-':'')+t.slice(0,t.length-p)+(tail?','+tail:'');
+  }
+  const range=()=>display(f.low,unit)+'…'+display(f.high,unit)+' '+unit;
+  function choose(u){
+    unit=picker.value=u;
+    hint.textContent=' · '+range();
+  }
+  function parse(){
+    const text=field.value.trim();
+    if(text.length>64||!(/^-?(?:0|[1-9][0-9]*)(?:[.,][0-9]+)?$/).test(text))
+      throw Error(f.name+': podaj liczbę od '+display(f.low,unit)+' do '+display(f.high,unit)+' '+unit+'.');
+    const [whole,fraction='']=text.split(/[.,]/),p=places(unit);
+    if(/[1-9]/.test(fraction.slice(p)))
+      throw Error(f.name+': najmniejszy krok to '+display(1,unit)+' '+unit+'.');
+    const n=Number(whole+fraction.slice(0,p).padEnd(p,'0'));
+    if(!Number.isSafeInteger(n)||n<f.low||n>f.high)throw Error(f.name+': dozwolony zakres to '+range()+'.');
+    return n;
+  }
+  function read(){
+    converted.textContent='';
+    const n=parse(),other=unit===f.unit?[...units.keys()].find(u=>u!==unit):f.unit;
+    if(other)converted.textContent='= '+display(n,other)+' '+other;
+    return Array.from({length:f.bytes},(_,j)=>(n >>> (8*j))&255);
+  }
+  function write(b){
+    const n=b.reduceRight((v,x)=>256*v+x,0);
+    choose(f.unit);
+    field.value=display(f.signed&&n>=32768?n-65536:n,unit);
+  }
+  // Najpierw przelicz dotychczasową wartość, dopiero potem odśwież wynik.
+  picker.oninput=e=>e.stopPropagation();
+  picker.onchange=()=>{
+    try{
+      if(field.value.trim())field.value=display(parse(),picker.value);
+      choose(picker.value);update();
+    }catch(e){picker.value=unit;show('Nie zmieniono jednostki',e.message+' Popraw lub wyczyść pole.');}
+  };
+  choose(f.unit);
+  return {read,write};
+}
+
+const inputs=data.fields.map((f,i)=>{
+  const box=node('div'),label=node('label',f.name),min=f.low??(f.signed?-32768:0),max=f.high??(f.signed?32767:256**f.bytes-1),many=f.count>1||f.shape!=='';
+  label.htmlFor='f'+i;
+  const hint=node('span');label.append(hint);
+  // Jednowierszowe pole zamienia wklejony koniec wiersza na spację, czyli zmienia dane.
+  const field=node(many&&(f.bytes===1||f.count>12)?'textarea':'input');
+  field.id='f'+i;field.autocomplete='off';field.spellcheck=false;
+  const invalid=on=>{if(on)field.setAttribute('aria-invalid','true');else field.removeAttribute('aria-invalid');};
+  if(f.scale)return {...measure(f,i,box,label,field,hint),invalid,size:f.bytes};
+  let mode=null;
+  if(many){
+    box.className='wide';field.rows=f.count>12?Math.min(6,Math.ceil(f.count/16)+1):1;
+    const top=node('div','','top');top.append(label);
+    if(f.bytes===1){
+      mode=node('select');mode.id='m'+i;mode.setAttribute('aria-label',f.name+': sposób wpisywania');
+      mode.append(new Option('liczby','n'),new Option('tekst','t'));top.append(mode);
+    }
+    box.append(top,field);
+  }else{field.inputMode=f.signed?'text':'numeric';box.append(label,field);}
+  $('form').append(box);
+  function numbers(){
+    if(f.domain&&field.value.trim()==='')return Array(f.bytes).fill(0);
+    const list=field.value.trim()?field.value.trim().split(/[\s,;]+/):[];
+    if(list.length!==f.count||!list.every(v=>(f.signed?/^-?\d{1,8}$/:/^\d{1,8}$/).test(v)&&Number(v)>=min&&Number(v)<=max))
+      throw Error(f.name+': podaj '+(f.count===1?'liczbę całkowitą':f.count+' liczb całkowitych')+' od '+min+' do '+max+'.');
+    return list.flatMap(v=>Array.from({length:f.bytes},(_,j)=>(Number(v) >>> (8*j))&255));
+  }
+  function text(){
+    const b=[...new TextEncoder().encode(field.value)];
+    if(b.length>f.count)throw Error(f.name+': tekst zajmuje '+b.length+' bajtów, a mieści się '+f.count+'.');
+    return b.concat(Array(f.count-b.length).fill(0));   // reszta pola to zera
+  }
+  const read=()=>mode&&mode.value==='t'?text():numbers();
+  const describe=()=>{hint.textContent=mode&&mode.value==='t'?' · tekst, bajtów UTF-8 do '+f.count:
+    !many?' · '+min+'–'+max:' · '+(f.count===1?'liczba':'liczby: '+f.shape+',')+' '+min+'–'+max;};
+  const write=b=>{
+    if(mode)mode.value='n';
+    describe();
+    field.value=Array.from({length:f.count},(_,k)=>b.slice(k*f.bytes,(k+1)*f.bytes).reduceRight((v,x)=>256*v+x,0)).map(x=>f.signed&&x>=32768?x-65536:x).join(' ');
+  };
+  let last='n';describe();
+  if(mode)mode.onchange=()=>{
+    const next=mode.value,old=field.value;mode.value=last;
+    try{
+      const b=last==='t'||old.trim()?read():Array(f.count).fill(0);
+      if(next==='t'){
+        let end=b.length;while(end&&!b[end-1])end--;
+        const s=readable(new Uint8Array(b.slice(0,end)));
+        field.value=s===null?'':s;
+        // Przeglądarka może zmienić znaki, np. końce wierszy. Dane muszą zostać te same.
+        if(s===null||text().join()!==b.join())throw Error(f.name+': tych liczb nie da się pokazać jako tekst. Najpierw wyczyść pole.');
+      }else write(b);
+      mode.value=last=next;describe();update();
+    }catch(e){mode.value=last;field.value=old;show('Nie zmieniono sposobu wpisywania',e.message);}
+  };
+  return {read,write:b=>{write(b);last='n';},invalid,size:f.count*f.bytes};
+});
+
+function fill(row){let at=0;for(const i of inputs){i.write(row.slice(at,at+i.size));at+=i.size;}}
+function readable(bytes){
+  try{
+    const s=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+    return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(s)?null:s;
+  }catch(e){return null;}
+}
+function update(){
+  if(!engine)return;
+  const row=[];let problem='';
+  for(const i of inputs){
+    try{row.push(...i.read());i.invalid(false);}
+    catch(e){i.invalid(true);problem=problem||e.message;}
+  }
+  if(problem)return show('Popraw dane',problem);
+  if(data.policy)return displayDecision(row);
+  const a=execute(row),bytes=a.output.slice(0,a.length),s=readable(bytes);
+  if(a.status)return show('Program odrzucił te dane','','Status '+a.status+'.');
+  if(data.action){
+    const params=Object.keys(data.action.params);
+    if(a.length===1&&bytes[0]===1)return show('Propozycja',data.action.name+' ('+params.join(', ')+')','Podgląd. Nie wykonano działania.');
+    if(a.length===1&&params[bytes[0]-2])return show('Potrzebna informacja','Sprawdź pole '+params[bytes[0]-2]+'.');
+    return show('Brak propozycji','');
+  }
+  if(!a.length)return show('Wynik jest pusty','Dla tych danych program niczego nie wypisał.');
+  // Jeden bajt może być liczbą albo znakiem i strona nie wie, co miał na myśli autor.
+  if(a.length===1)return show('Wynik',s===null||!s.trim()?String(bytes[0]):'Liczba '+bytes[0]+' lub znak „'+s+'”');
+  if(s===null||!s.trim())return show('Wynik',[...bytes].join(' '),'Liczba bajtów: '+a.length+'.');
+  show('Wynik',s,'Jako liczby: '+[...bytes].join(' '));
+}
+$('form').oninput=()=>{$('example').value='';update();};
+$('form').onsubmit=e=>{e.preventDefault();update();};
+
+(async()=>{
+  try{
+    const code=Uint8Array.from(atob(data.wasm),c=>c.charCodeAt(0));
+    // Próby nie dotykają każdej wagi. Uszkodzony plik wykrywa dopiero suma całego modułu.
+    if(fnv(code)!==data.sum)throw Error('Plik jest uszkodzony. Pobierz go jeszcze raz.');
+    engine=(await WebAssembly.instantiate(code)).instance.exports;memory=new Uint8Array(engine.memory.buffer);
+    const bad=verify();
+    if(bad)throw Error('Wyniki różnią się od oryginału w '+bad+' z '+data.want.length+' prób.');
+    $('check').textContent='Kontrola przy starcie: '+data.want.length+' prób zgodnych ze spakowanym modelem. Obliczenia wykonuje to urządzenie, strona niczego nie wysyła.';
+    if(data.examples.length){
+      $('examples').hidden=false;
+      $('example').append(new Option('Własne dane',''));
+      data.examples.forEach((_,i)=>$('example').append(new Option('Przykład '+(i+1),i)));
+      $('example').value='0';
+      $('example').onchange=()=>{const k=$('example').value;if(k!=='')fill(data.examples[k]);update();};
+    }
+    fill(data.examples[0]||new Uint8Array(data.input));
+    if(data.policy)setupUnknowns();
+    if(!data.examples.length&&data.fields.some(f=>f.low!==undefined)){
+      data.fields.forEach((f,i)=>{if(f.low!==undefined)$('f'+i).value='';});
+      show('Uzupełnij dane','Wpisz wartości w podanych zakresach.');
+    }else update();
+    document.documentElement.dataset.ready=data.want.length;
+  }catch(e){engine=null;show('Nie można uruchomić programu','Sprawdź plik, zaktualizuj przeglądarkę albo użyj innej.','Szczegóły: '+e.message);}
+})();
+</script>
+</body>
+</html>

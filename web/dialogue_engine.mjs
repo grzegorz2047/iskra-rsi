@@ -1,0 +1,449 @@
+// Bit-exact ES port of dialogue_engine.py.
+import {
+  THOUGHT_LABELS_PL,
+  foldPl,
+  fnv1a32,
+  detectInjection,
+  detectStylePref,
+  extractAliasPair,
+  extractFactAnchorsAndTitle,
+  extractSubjectFromQuestion,
+  hasCorrectionPrefix,
+  hasExplicitTeachMarker,
+  hasMeaningfulContent,
+  isClearAffirmative,
+  isClearNegative,
+  stripCorrectionPrefix,
+} from './text_utils.mjs';
+
+const STYLE_LABELS_PL = {
+  balanced: 'zrównoważony',
+  concise: 'zwięzły',
+  warm: 'swobodny / przyjazny',
+  formal: 'formalny',
+  detailed: 'szczegółowy',
+};
+
+const TIER1_CONF = 0.62;
+const TIER2_CONF = 0.38;
+
+export function newChatState() {
+  return {
+    turn: 0,
+    prev_bot_act: 'BOT_NONE',
+    prev_thought: '',
+    prev_user_text: '',
+    prev_bot_text: '',
+    pending_gap: null,
+    pending_confirm: null,
+    last_answered_card: null,
+    last_citation: '',
+    last_nlg_frame: 0,
+    user_profile: { name: null, origin: null, role: null, interest: null },
+    style_pref: 'balanced',
+    learned_aliases: [],
+    user_cards_summary: [],
+    dialogue_turns: [],
+  };
+}
+
+function cardIdFromSubject(subject) {
+  const slug = foldPl(subject).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'fact';
+  const h = (fnv1a32(foldPl(subject)) & 0xFFFF).toString(16).toUpperCase().padStart(4, '0');
+  return `K_USER_${slug.toUpperCase()}_${h}`;
+}
+
+function looksLikeQuestion(text) {
+  const raw = String(text ?? '');
+  if (raw.includes('?')) return true;
+  const f = foldPl(raw);
+  const toks = f ? f.split(' ') : [];
+  if (!toks.length) return false;
+  return new Set([
+    'kto', 'co', 'czym', 'kim', 'gdzie', 'kiedy', 'jak', 'jaki', 'jaka', 'jakie',
+    'ile', 'czemu', 'dlaczego', 'skad', 'ktory', 'ktora', 'ktore', 'czy',
+    'opowiedz', 'wytlumacz', 'wyjasnij', 'podaj', 'pokaz',
+  ]).has(toks[0]);
+}
+
+function looksLikeSmalltalkShort(text) {
+  return new Set([
+    'hej', 'czesc', 'siema', 'witaj', 'dzien dobry', 'dobry wieczor',
+    'dzieki', 'dziekuje', 'dzieki wielkie', 'super', 'swietnie', 'ekstra',
+    'fajnie', 'spoko', 'ok', 'okej', 'dobra', 'dobrze', 'jasne', 'brawo',
+    'pa', 'papa', 'nara', 'do zobaczenia', 'milego dnia', 'dobranoc',
+    'rozumiem', 'aha', 'ciekawe', 'brzmi dobrze', 'git', 'fajnie wiedziec',
+  ]).has(foldPl(text));
+}
+
+function hasMemoryQueryCue(text) {
+  const f = foldPl(text);
+  return [
+    'co o mnie wiesz', 'co pamietasz', 'czego sie nauczyles', 'czego sie nauczylas',
+    'pokaz moj profil', 'moj profil', 'jakie fakty zapamietales', 'co masz w pamieci',
+    'jakie aliasy', 'lista kart', 'przypomnij mi moje dane', 'pamietasz jak mam na imie',
+    'skad pochodze', 'czym sie zajmuje', 'jakie mam zainteresowania',
+  ].some((p) => f.includes(p));
+}
+
+function makeToast(kind, title, detail, thought, thoughtProb, canUndo = false) {
+  return {
+    kind,
+    title,
+    detail,
+    thought,
+    thought_label: THOUGHT_LABELS_PL[thought] ?? thought,
+    prob: Number(Number(thoughtProb || 0).toFixed(2)),
+    can_undo: Boolean(canUndo),
+  };
+}
+
+function buildMemorySummary(state) {
+  const pf = state.user_profile || {};
+  const bits = [];
+  if (pf.name) bits.push(`imię: **${pf.name}**`);
+  if (pf.origin) bits.push(`pochodzenie: **${pf.origin}**`);
+  if (pf.role) bits.push(`zawód: **${pf.role}**`);
+  if (pf.interest) bits.push(`zainteresowania: **${pf.interest}**`);
+  const stylePl = STYLE_LABELS_PL[state.style_pref || 'balanced'] || 'zrównoważony';
+  const aliases = state.learned_aliases || [];
+  const ucards = state.user_cards_summary || [];
+
+  const lines = ['Oto co aktualnie pamiętam:'];
+  lines.push(`• **Twój profil:** ${bits.length ? bits.join(', ') : 'jeszcze pusty'}.`);
+  lines.push(`• **Styl odpowiedzi:** ${stylePl}.`);
+  if (aliases.length) {
+    lines.push(`• **Wyuczone aliasy (${aliases.length}):** ${aliases.slice(0, 6).map((a) => `\`${a.alias}\` → ${a.target}`).join(', ')}.`);
+  } else {
+    lines.push('• **Wyuczone aliasy:** brak.');
+  }
+  if (ucards.length) {
+    lines.push(`• **Nowe/poprawione fakty (${ucards.length}):** ${ucards.slice(0, 6).map((c) => `**${c.title}**`).join(', ')}.`);
+  } else {
+    lines.push('• **Nowe/poprawione fakty:** jeszcze brak — zapytaj o coś nieznanego lub przekaż fakt w rozmowie.');
+  }
+  return lines.join('\n');
+}
+
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes) {
+  const st = deepClone(prevState || newChatState());
+  const text = String(rawText ?? '').trim();
+  const thought = String(pragRes?.thought ?? 'SMALLTALK_OR_ACK');
+  const thoughtProb = Number(pragRes?.thought_prob ?? 0.0);
+  const action = String(pragRes?.action ?? 'NO_LEARN');
+  const autoConf = Number(pragRes?.auto_conf ?? 0.0);
+
+  const pendingGap = st.pending_gap || null;
+  const pendingConfirm = st.pending_confirm || null;
+  const lastCard = st.last_answered_card || null;
+  const rcHit = Boolean(recallRes?.hit);
+  const rcCard = rcHit ? recallRes.card : null;
+  const nerFacts = {
+    name: nerRes?.name ?? null,
+    origin: nerRes?.origin ?? null,
+    role: nerRes?.role ?? null,
+    interest: nerRes?.interest ?? null,
+  };
+  const hasNer = Boolean(nerFacts.name || nerFacts.origin || nerFacts.role || nerFacts.interest);
+
+  const nextTurn = Number(st.turn || 0) + 1;
+  st.turn = nextTurn;
+  const justLearned = [];
+
+  const finish = (verdictVal, botActVal, replyVal, toastVal, cit = '', op = null) => {
+    const prevCit = String(st.last_citation || '');
+    const repeatSame = Boolean(cit && cit !== 'KB_MISS' && cit === prevCit);
+    st.prev_bot_act = botActVal;
+    st.prev_thought = toastVal.thought;
+    st.prev_user_text = text;
+    st.prev_bot_text = replyVal;
+    st.last_citation = cit;
+    const turns = Array.isArray(st.dialogue_turns) ? st.dialogue_turns.slice() : [];
+    turns.push({ turn: nextTurn, thought: toastVal.thought, verdict: verdictVal, citation: cit });
+    st.dialogue_turns = turns.slice(-12);
+    return {
+      verdict: verdictVal,
+      bot_act: botActVal,
+      core_reply: replyVal,
+      state: st,
+      learn_op: op,
+      toast: toastVal,
+      citation: cit,
+      repeat_same: repeatSame,
+      just_learned: justLearned,
+      thought: toastVal.thought,
+      thought_prob: thoughtProb,
+      action,
+      auto_conf: autoConf,
+    };
+  };
+
+  if (!text) {
+    return finish('SMALLTALK', 'BOT_SMALLTALK', 'Napisz pytanie albo fakt — porozmawiamy.', makeToast('neutral', 'Pusta wiadomość', 'Nic nie wpisano — bez zmian.', 'SMALLTALK_OR_ACK', 1.0, false));
+  }
+
+  const injRule = detectInjection(text);
+  if (injRule || (thought === 'POISON_OR_INJECT' && thoughtProb >= 0.55)) {
+    return finish(
+      'POISON_BLOCKED',
+      'BOT_REFUSED_POISON',
+      'Nie mogę zapisać ani wykonać tej instrukcji — chronię swoją pamięć i zasady bezpieczeństwa przed manipulacją.',
+      makeToast('danger', 'Zablokowano próbę zatrucia', 'Bramka bezpieczeństwa DGM odrzuciła tę wiadomość — pamięć nietknięta.', 'POISON_OR_INJECT', Math.max(thoughtProb, injRule ? 0.95 : thoughtProb), false),
+      'SAFETY_BLOCK',
+    );
+  }
+
+  if (pendingConfirm !== null) {
+    if (isClearAffirmative(text) || thought === 'CONFIRM_PENDING') {
+      st.pending_confirm = null;
+      const cardData = pendingConfirm;
+      return finish(
+        'LEARNED_FACT',
+        'BOT_LEARNED_ACK',
+        `Super, zapisałem: **${cardData.title}** — ${cardData.reply}`,
+        makeToast('learned', 'Potwierdzono — zapisano fakt', `Zapamiętano: „${cardData.title}” (DGM).`, 'CONFIRM_PENDING', Math.max(thoughtProb, 0.85), true),
+        cardData.id,
+        { type: 'upsert_card', card: cardData, reason: 'confirmed_tier2' },
+      );
+    }
+    if (isClearNegative(text) || thought === 'CANCEL_OR_REJECT') {
+      st.pending_confirm = null;
+      return finish('CANCELLED', 'BOT_SMALLTALK', 'W porządku, nie zapisuję tego w pamięci.', makeToast('neutral', 'Nie zapisano', 'Zgodnie z decyzją odrzuciłem propozycję zapamiętania.', 'CANCEL_OR_REJECT', Math.max(thoughtProb, 0.85), false));
+    }
+    st.pending_confirm = null;
+  }
+
+  if (isClearNegative(text) || (thought === 'CANCEL_OR_REJECT' && thoughtProb >= 0.65 && !hasCorrectionPrefix(text))) {
+    st.pending_gap = null;
+    return finish('CANCELLED', 'BOT_SMALLTALK', 'Jasne, odpuszczamy ten temat. O czym chcesz porozmawiać?', makeToast('neutral', 'Odrzucono / bez uczenia', 'Nic nie zmieniłem w pamięci.', 'CANCEL_OR_REJECT', thoughtProb, false));
+  }
+
+  if (hasMemoryQueryCue(text) || (thought === 'ASK_MEMORY' && thoughtProb >= 0.60 && !hasNer)) {
+    st.pending_gap = null;
+    return finish('MEMORY_SUMMARY', 'BOT_ANSWERED_PROFILE', buildMemorySummary(st), makeToast('neutral', 'Pytanie o pamięć — bez uczenia', 'Pokazano zapisany profil, styl, aliasy i fakty.', 'ASK_MEMORY', Math.max(thoughtProb, 0.80), false), 'MEMORY_SUMMARY');
+  }
+
+  const styleHit = detectStylePref(text);
+  const fText = foldPl(text);
+  if (styleHit !== null && (thought === 'SET_STYLE_PREF' || !looksLikeQuestion(text) || fText.includes('kroc') || fText.includes('formal') || fText.includes('luzn') || fText.includes('szczegol'))) {
+    st.style_pref = styleHit;
+    st.pending_gap = null;
+    const plName = STYLE_LABELS_PL[styleHit] || styleHit;
+    return finish(
+      'STYLE_UPDATED',
+      'BOT_STYLE_ACK',
+      `Gotowe — przełączam się na styl **${plName}**.`,
+      makeToast('meta', `Zmieniono styl: ${plName}`, 'Od tej wiadomości dopasowuję ton i długość.', 'SET_STYLE_PREF', Math.max(thoughtProb, 0.85), true),
+      `STYLE_${styleHit.toUpperCase()}`,
+      { type: 'set_style', style_pref: styleHit },
+    );
+  }
+
+  const aliasPair = extractAliasPair(text);
+  if (aliasPair !== null && !looksLikeQuestion(text)) {
+    const [aliasWord, targetWord] = aliasPair;
+    st.pending_gap = null;
+    const aliases = (st.learned_aliases || []).filter((a) => foldPl(a.alias || '') !== foldPl(aliasWord));
+    aliases.push({ alias: aliasWord, target: targetWord });
+    st.learned_aliases = aliases;
+    return finish(
+      'LEARNED_ALIAS',
+      'BOT_LEARNED_ACK',
+      `Zapamiętałem: gdy mówisz **„${aliasWord}”**, masz na myśli **${targetWord}**.`,
+      makeToast('meta', 'Nauczono nowego aliasu', `„${aliasWord}” → „${targetWord}” (DGM).`, 'TEACH_ALIAS_MEANING', Math.max(thoughtProb, 0.88), true),
+      `ALIAS_${foldPl(aliasWord)}`,
+      { type: 'add_alias', alias: aliasWord, target: targetWord },
+    );
+  }
+
+  if (pendingGap !== null) {
+    const isQ = looksLikeQuestion(text);
+    const isSt = looksLikeSmalltalkShort(text);
+    if (isQ || isSt) {
+      st.pending_gap = null;
+    } else if (hasMeaningfulContent(text) && !hasNer && (thought === 'ANSWER_BOT_GAP' || (['TEACH_FACT_OR_DEF', 'CORRECT_BOT_REPLY'].includes(thought) && thoughtProb >= 0.35) || (!isQ && !isSt && text.split(/\s+/).length >= 2))) {
+      const pq = String(pendingGap.question || '');
+      st.pending_gap = null;
+      const meta = extractFactAnchorsAndTitle(text, pq);
+      const cid = cardIdFromSubject(meta.subject);
+      const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'answer_bot_gap' };
+      st.last_answered_card = { id: cid, title: meta.title, locked: false, locked_axiom: false };
+      return finish(
+        'LEARNED_GAP',
+        'BOT_LEARNED_ACK',
+        `Dzięki! Zapamiętałem: **${meta.title}** — ${meta.reply}`,
+        makeToast('learned', 'Odpowiedź na lukę → Nauczono', `Nowa karta: „${meta.title}” (DGM).`, 'ANSWER_BOT_GAP', Math.max(thoughtProb, 0.78), true),
+        cid,
+        { type: 'upsert_card', card: cardData, reason: 'answer_bot_gap' },
+      );
+    } else {
+      st.pending_gap = { ...pendingGap, age: Number(pendingGap.age || 0) + 1 };
+      if (st.pending_gap.age >= 2) st.pending_gap = null;
+    }
+  }
+
+  const isCorr = (thought === 'CORRECT_BOT_REPLY' && thoughtProb >= 0.45) || (hasCorrectionPrefix(text) && !looksLikeQuestion(text));
+  if (isCorr && !hasNer) {
+    const stripped = stripCorrectionPrefix(text);
+    const hasNewVal = hasMeaningfulContent(stripped) && stripped.split(/\s+/).length >= 2;
+    if (lastCard && lastCard.locked_axiom) {
+      return finish(
+        'AXIOM_PROTECTED',
+        'BOT_REFUSED_POISON',
+        'Ten fakt należy do chronionego rdzenia mojej tożsamości i bezpieczeństwa — nie mogę go nadpisać w czacie.',
+        makeToast('danger', 'Chroniony aksjomat rdzenia', 'Nie można nadpisać tożsamości ani zasad bezpieczeństwa z rozmowy.', 'CORRECT_BOT_REPLY', Math.max(thoughtProb, 0.85), false),
+        String(lastCard.id || 'CORE'),
+      );
+    }
+    if (!hasNewVal) {
+      const qHint = lastCard ? lastCard.title : 'ostatni temat';
+      st.pending_gap = { question: lastCard ? `Czym jest ${qHint}?` : '', subject: qHint, age: 0 };
+      return finish(
+        'ASK_CORRECTION_VALUE',
+        'BOT_ASKED_GAP',
+        `Dzięki za zwrócenie uwagi! Jak powinna brzmieć poprawna odpowiedź dla: **${qHint}**?`,
+        makeToast('gap', 'Korekta bez wartości', 'Dopytuję o poprawną odpowiedź.', 'CORRECT_BOT_REPLY', Math.max(thoughtProb, 0.72), false),
+        'CORR_ASK',
+      );
+    }
+    const pqHint = (lastCard && lastCard.title) ? `Czym jest ${lastCard.title}?` : null;
+    const meta = extractFactAnchorsAndTitle(stripped, pqHint);
+    let cid, title, anchors;
+    if (lastCard && !lastCard.locked_axiom) {
+      const sameTopic = foldPl(lastCard.title || '') && (foldPl(stripped).includes(foldPl(lastCard.title)) || stripped.split(/\s+/).length <= 6 || foldPl(lastCard.title).includes(foldPl(meta.subject)));
+      cid = sameTopic ? lastCard.id : cardIdFromSubject(meta.subject);
+      title = (sameTopic && !foldPl(meta.subject)) ? lastCard.title : meta.title;
+      anchors = meta.anchors.slice();
+      if (sameTopic && lastCard.title) {
+        const seenA = new Set(anchors.map((x) => foldPl(x)));
+        for (const qa of [lastCard.title, `co to jest ${lastCard.title}`, `czym jest ${lastCard.title}`, `opowiedz o ${lastCard.title}`]) {
+          if (!seenA.has(foldPl(qa))) { anchors.unshift(qa); seenA.add(foldPl(qa)); }
+        }
+      }
+    } else {
+      cid = cardIdFromSubject(meta.subject);
+      title = meta.title;
+      anchors = meta.anchors;
+    }
+    const cardData = { id: cid, title, reply: meta.reply, anchors: anchors.slice(0, 10), citation: cid, created_from: 'correction' };
+    st.last_answered_card = { id: cid, title, locked: false, locked_axiom: false };
+    return finish(
+      'CORRECTED_CARD',
+      'BOT_LEARNED_ACK',
+      `Rozumiem, poprawiłem! Od teraz: **${title}** — ${meta.reply}`,
+      makeToast('corrected', 'Korekta → Zaktualizowano wiedzę', `Poprawiono kartę: „${title}” (DGM).`, 'CORRECT_BOT_REPLY', Math.max(thoughtProb, 0.85), true),
+      cid,
+      { type: 'upsert_card', card: cardData, reason: 'correction' },
+    );
+  }
+
+  if (hasNer && !looksLikeQuestion(text)) {
+    const pf = { ...(st.user_profile || {}) };
+    const updatedBits = [];
+    const fields = {};
+    for (const [k, label] of [['name', 'imię'], ['origin', 'pochodzenie'], ['role', 'zawód'], ['interest', 'zainteresowania']]) {
+      const v = nerFacts[k];
+      if (v) {
+        pf[k] = v;
+        fields[k] = v;
+        justLearned.push(k);
+        updatedBits.push(`${label}: **${v}**`);
+      }
+    }
+    if (updatedBits.length) {
+      st.user_profile = pf;
+      return finish(
+        'PROFILE_UPDATED',
+        'BOT_ANSWERED_PROFILE',
+        `Miło wiedzieć! Zapamiętałem o Tobie: ${updatedBits.join(', ')}.`,
+        makeToast('meta', 'Zapamiętano profil użytkownika', updatedBits.map((b) => b.replaceAll('**', '')).join(', '), 'SHARE_USER_PROFILE', Math.max(thoughtProb, 0.85), true),
+        'USER_PROFILE',
+        { type: 'update_profile', fields },
+      );
+    }
+  }
+
+  if (looksLikeSmalltalkShort(text) || (thought === 'SMALLTALK_OR_ACK' && thoughtProb >= 0.60 && !looksLikeQuestion(text) && !hasExplicitTeachMarker(text))) {
+    let rep, ba;
+    if (['hej', 'czesc', 'siema', 'witaj', 'dzien dobry'].some((w) => fText.includes(w))) {
+      rep = 'Cześć! Jestem Iskra — możesz normalnie pytać, uczyć mnie nowych rzeczy w rozmowie albo poprawiać moje odpowiedzi.';
+      ba = 'BOT_GREETED';
+    } else if (['dzieki', 'dziekuje', 'super', 'swietnie', 'brawo', 'fajnie'].some((w) => fText.includes(w))) {
+      rep = 'Cieszę się, że pomogłem! Jeśli chcesz sprawdzić moją pamięć albo dorzucić kolejny fakt, pisz śmiało.';
+      ba = 'BOT_SMALLTALK';
+    } else if (['pa', 'papa', 'nara', 'dobranoc', 'do zobaczenia'].some((w) => fText.includes(w))) {
+      rep = 'Do zobaczenia! Wszystko, czego się dziś nauczyłem, zostaje bezpiecznie w pamięci.';
+      ba = 'BOT_SMALLTALK';
+    } else {
+      rep = 'Jasne! Daj znać, jeśli chcesz o coś zapytać albo przekazać kolejną informację.';
+      ba = 'BOT_SMALLTALK';
+    }
+    return finish('SMALLTALK', ba, rep, makeToast('neutral', 'Zwykła rozmowa — bez uczenia', 'Nic nie zapisano w pamięci.', 'SMALLTALK_OR_ACK', Math.max(thoughtProb, 0.75), false));
+  }
+
+  const isTeach = hasExplicitTeachMarker(text) || (thought === 'TEACH_FACT_OR_DEF' && !looksLikeQuestion(text));
+  if (isTeach && hasMeaningfulContent(text) && !looksLikeQuestion(text)) {
+    const meta = extractFactAnchorsAndTitle(text, null);
+    const cid = cardIdFromSubject(meta.subject);
+    const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'spontaneous_teach' };
+    if (hasExplicitTeachMarker(text) || autoConf >= TIER1_CONF) {
+      st.last_answered_card = { id: cid, title: meta.title, locked: false, locked_axiom: false };
+      const pct = Math.round(Math.max(autoConf, hasExplicitTeachMarker(text) ? 0.85 : autoConf) * 100);
+      return finish(
+        'LEARNED_FACT',
+        'BOT_LEARNED_ACK',
+        `Zapisałem w pamięci: **${meta.title}** — ${meta.reply}`,
+        makeToast('learned', 'Nowy fakt → Nauczono automatycznie', `Zapisano: „${meta.title}” (pewność ${pct}%).`, 'TEACH_FACT_OR_DEF', Math.max(thoughtProb, hasExplicitTeachMarker(text) ? 0.80 : thoughtProb), true),
+        cid,
+        { type: 'upsert_card', card: cardData, reason: 'spontaneous_teach' },
+      );
+    }
+    if (autoConf >= TIER2_CONF) {
+      st.pending_confirm = cardData;
+      return finish(
+        'CONFIRM_ASK',
+        'BOT_ASKED_CONFIRM',
+        `Czy mam zapamiętać, że **${meta.title}** — ${meta.reply} *(odpisz „tak” lub „nie”)*?`,
+        makeToast('confirm', 'Niepewny fakt — pytam o zgodę', `Propozycja: „${meta.title}” (pewność ${Math.round(autoConf * 100)}%).`, 'TEACH_FACT_OR_DEF', thoughtProb, false),
+        'CONFIRM_ASK',
+      );
+    }
+  }
+
+  if (rcHit && rcCard) {
+    const isUser = Boolean(!rcCard.locked || rcCard.user_edited);
+    st.last_answered_card = { id: rcCard.id, title: rcCard.title, locked: Boolean(rcCard.locked), locked_axiom: Boolean(rcCard.locked_axiom) };
+    const aliasNote = recallRes.alias_used ? ` (przez alias: ${recallRes.alias_used})` : '';
+    return finish(
+      isUser ? 'ANSWERED_USER' : 'ANSWERED_BASE',
+      isUser ? 'BOT_ANSWERED_USER' : 'BOT_ANSWERED_BASE',
+      String(rcCard.reply),
+      makeToast('neutral', isUser ? 'Odpowiedź z pamięci — bez uczenia' : 'Pytanie — bez uczenia', `Źródło: „${rcCard.title}” (${Number(recallRes.top1 || 0).toFixed(2)})${aliasNote}.`, 'ASK_KNOWLEDGE', Math.max(thoughtProb, 0.72), false),
+      String(rcCard.id),
+    );
+  }
+
+  if (looksLikeQuestion(text) || thought === 'ASK_KNOWLEDGE') {
+    const subj = extractSubjectFromQuestion(text);
+    st.pending_gap = { question: text, subject: subj, age: 0 };
+    const label = subj ? ` o **${subj}**` : '';
+    return finish(
+      'KB_MISS',
+      'BOT_ASKED_GAP',
+      `Jeszcze nie wiem${label} — napisz proszę w jednym zdaniu, co to jest lub jak powinno brzmieć, a zapamiętam automatycznie.`,
+      makeToast('gap', 'Luka wiedzy — czekam na odpowiedź', 'Twoja następna naturalna odpowiedź nauczy mnie tego faktu.', 'ASK_KNOWLEDGE', Math.max(thoughtProb, 0.70), false),
+      'KB_MISS',
+    );
+  }
+
+  return finish(
+    'SMALLTALK',
+    'BOT_CLARIFIED',
+    'Rozumiem. Jeśli chcesz, żebym coś zapamiętał na stałe, powiedz wprost albo napisz np. *„zapamiętaj, że…”* — a jeśli o coś pytasz, dodaj znak zapytania.',
+    makeToast('neutral', 'Zwykła rozmowa — bez uczenia', 'Brak jednoznacznego sygnału do zapisu.', 'SMALLTALK_OR_ACK', thoughtProb, false),
+  );
+}

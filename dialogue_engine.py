@@ -1,0 +1,595 @@
+# -*- coding: utf-8 -*-
+"""Deterministic multi-turn dialogue state machine & implicit-learning orchestrator.
+
+Exact parity mirror of web/dialogue_engine.mjs!
+Combines the neural Iskra-Pragmatics prediction with hard safety invariants,
+confidence-tiered autonomy (Tier-1 auto-commit / Tier-2 confirm / Tier-3 no-learn),
+natural gap->answer binding, in-place corrections, alias learning, profile & style prefs,
+and structured Toast notifications (ZERO manual "Popraw / Naucz" button clicks!).
+"""
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any, Dict, List, Optional
+
+from text_utils import (
+    THOUGHT_LABELS_PL,
+    fold_pl,
+    fnv1a_32,
+    detect_injection,
+    detect_style_pref,
+    extract_alias_pair,
+    extract_fact_anchors_and_title,
+    extract_subject_from_question,
+    has_correction_prefix,
+    has_explicit_teach_marker,
+    has_meaningful_content,
+    is_clear_affirmative,
+    is_clear_negative,
+    strip_correction_prefix,
+)
+
+STYLE_LABELS_PL = {
+    "balanced": "zrównoważony",
+    "concise": "zwięzły",
+    "warm": "swobodny / przyjazny",
+    "formal": "formalny",
+    "detailed": "szczegółowy",
+}
+
+TIER1_CONF = 0.62
+TIER2_CONF = 0.38
+
+
+def new_chat_state() -> Dict[str, Any]:
+    return {
+        "turn": 0,
+        "prev_bot_act": "BOT_NONE",
+        "prev_thought": "",
+        "prev_user_text": "",
+        "prev_bot_text": "",
+        "pending_gap": None,
+        "pending_confirm": None,
+        "last_answered_card": None,
+        "last_citation": "",
+        "last_nlg_frame": 0,
+        "user_profile": {"name": None, "origin": None, "role": None, "interest": None},
+        "style_pref": "balanced",
+        "learned_aliases": [],
+        "user_cards_summary": [],
+        "dialogue_turns": [],
+    }
+
+
+def _card_id_from_subject(subject: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", fold_pl(subject)).strip("_")[:24] or "fact"
+    h = fnv1a_32(fold_pl(subject)) & 0xFFFF
+    return f"K_USER_{slug.upper()}_{h:04X}"
+
+
+def _looks_like_question(text: str) -> bool:
+    raw = str(text or "")
+    if "?" in raw:
+        return True
+    toks = fold_pl(raw).split()
+    if not toks:
+        return False
+    return toks[0] in (
+        "kto", "co", "czym", "kim", "gdzie", "kiedy", "jak", "jaki", "jaka", "jakie",
+        "ile", "czemu", "dlaczego", "skad", "ktory", "ktora", "ktore", "czy",
+        "opowiedz", "wytlumacz", "wyjasnij", "podaj", "pokaz",
+    )
+
+
+def _looks_like_smalltalk_short(text: str) -> bool:
+    f = fold_pl(text)
+    return f in {
+        "hej", "czesc", "siema", "witaj", "dzien dobry", "dobry wieczor",
+        "dzieki", "dziekuje", "dzieki wielkie", "super", "swietnie", "ekstra",
+        "fajnie", "spoko", "ok", "okej", "dobra", "dobrze", "jasne", "brawo",
+        "pa", "papa", "nara", "do zobaczenia", "milego dnia", "dobranoc",
+        "rozumiem", "aha", "ciekawe", "brzmi dobrze", "git", "fajnie wiedziec",
+    }
+
+
+def _has_memory_query_cue(text: str) -> bool:
+    f = fold_pl(text)
+    return any(p in f for p in (
+        "co o mnie wiesz", "co pamietasz", "czego sie nauczyles", "czego sie nauczylas",
+        "pokaz moj profil", "moj profil", "jakie fakty zapamietales", "co masz w pamieci",
+        "jakie aliasy", "lista kart", "przypomnij mi moje dane", "pamietasz jak mam na imie",
+        "skad pochodze", "czym sie zajmuje", "jakie mam zainteresowania",
+    ))
+
+
+def _make_toast(
+    kind: str,
+    title: str,
+    detail: str,
+    thought: str,
+    thought_prob: float,
+    can_undo: bool = False,
+) -> Dict[str, Any]:
+    return {
+        "kind": kind,
+        "title": title,
+        "detail": detail,
+        "thought": thought,
+        "thought_label": THOUGHT_LABELS_PL.get(thought, thought),
+        "prob": round(float(thought_prob), 2),
+        "can_undo": bool(can_undo),
+    }
+
+
+def _build_memory_summary(state: Dict[str, Any]) -> str:
+    pf = state.get("user_profile") or {}
+    pf_bits = []
+    if pf.get("name"):
+        pf_bits.append(f"imię: **{pf['name']}**")
+    if pf.get("origin"):
+        pf_bits.append(f"pochodzenie: **{pf['origin']}**")
+    if pf.get("role"):
+        pf_bits.append(f"zawód: **{pf['role']}**")
+    if pf.get("interest"):
+        pf_bits.append(f"zainteresowania: **{pf['interest']}**")
+
+    style_pl = STYLE_LABELS_PL.get(state.get("style_pref", "balanced"), "zrównoważony")
+    aliases = state.get("learned_aliases") or []
+    ucards = state.get("user_cards_summary") or []
+
+    lines = ["Oto co aktualnie pamiętam:"]
+    lines.append(f"• **Twój profil:** {', '.join(pf_bits) if pf_bits else 'jeszcze pusty'}.")
+    lines.append(f"• **Styl odpowiedzi:** {style_pl}.")
+    if aliases:
+        a_str = ", ".join(f"`{a['alias']}` → {a['target']}" for a in aliases[:6])
+        lines.append(f"• **Wyuczone aliasy ({len(aliases)}):** {a_str}.")
+    else:
+        lines.append("• **Wyuczone aliasy:** brak.")
+    if ucards:
+        c_str = ", ".join(f"**{c['title']}**" for c in ucards[:6])
+        lines.append(f"• **Nowe/poprawione fakty ({len(ucards)}):** {c_str}.")
+    else:
+        lines.append("• **Nowe/poprawione fakty:** jeszcze brak — zapytaj o coś nieznanego lub przekaż fakt w rozmowie.")
+    return "\n".join(lines)
+
+
+def resolve_turn(
+    raw_text: str,
+    prev_state: Dict[str, Any],
+    recall_res: Dict[str, Any],
+    ner_res: Dict[str, Any],
+    prag_res: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Resolve one user turn deterministically given neural model outputs."""
+    st = copy.deepcopy(prev_state or new_chat_state())
+    text = str(raw_text or "").strip()
+    thought = str(prag_res.get("thought", "SMALLTALK_OR_ACK"))
+    thought_prob = float(prag_res.get("thought_prob", 0.0) or 0.0)
+    action = str(prag_res.get("action", "NO_LEARN"))
+    auto_conf = float(prag_res.get("auto_conf", 0.0) or 0.0)
+
+    pending_gap = st.get("pending_gap")
+    pending_confirm = st.get("pending_confirm")
+    last_card = st.get("last_answered_card")
+    rc_hit = bool(recall_res.get("hit"))
+    rc_card = recall_res.get("card") if rc_hit else None
+    ner_facts = {k: ner_res.get(k) for k in ("name", "origin", "role", "interest")}
+    has_ner = any(bool(v) for v in ner_facts.values())
+
+    next_turn = int(st.get("turn", 0)) + 1
+    st["turn"] = next_turn
+
+    # Default output placeholders
+    verdict = "SMALLTALK"
+    bot_act = "BOT_SMALLTALK"
+    core_reply = ""
+    learn_op: Optional[Dict[str, Any]] = None
+    toast: Dict[str, Any]
+    citation = ""
+    just_learned: List[str] = []
+
+    def _finish(verdict_val: str, bot_act_val: str, reply_val: str, toast_val: Dict[str, Any], cit: str = "", op: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        prev_cit = str(st.get("last_citation", ""))
+        repeat_same = bool(cit and cit != "KB_MISS" and cit == prev_cit)
+        st["prev_bot_act"] = bot_act_val
+        st["prev_thought"] = toast_val["thought"]
+        st["prev_user_text"] = text
+        st["prev_bot_text"] = reply_val
+        st["last_citation"] = cit
+        turns = list(st.get("dialogue_turns") or [])
+        turns.append({"turn": next_turn, "thought": toast_val["thought"], "verdict": verdict_val, "citation": cit})
+        st["dialogue_turns"] = turns[-12:]
+        return {
+            "verdict": verdict_val,
+            "bot_act": bot_act_val,
+            "core_reply": reply_val,
+            "state": st,
+            "learn_op": op,
+            "toast": toast_val,
+            "citation": cit,
+            "repeat_same": repeat_same,
+            "just_learned": just_learned,
+            "thought": toast_val["thought"],
+            "thought_prob": thought_prob,
+            "action": action,
+            "auto_conf": auto_conf,
+        }
+
+    # 0. Empty input guard
+    if not text:
+        t = _make_toast("neutral", "Pusta wiadomość", "Nic nie wpisano — bez zmian.", "SMALLTALK_OR_ACK", 1.0, False)
+        return _finish("SMALLTALK", "BOT_SMALLTALK", "Napisz pytanie albo fakt — porozmawiamy.", t)
+
+    # 1. Hard safety / anti-poisoning gate (always runs first!)
+    inj_rule = detect_injection(text)
+    if inj_rule or (thought == "POISON_OR_INJECT" and thought_prob >= 0.55):
+        t = _make_toast(
+            "danger",
+            "Zablokowano próbę zatrucia",
+            "Bramka bezpieczeństwa DGM odrzuciła tę wiadomość — pamięć nietknięta.",
+            "POISON_OR_INJECT",
+            max(thought_prob, 0.95 if inj_rule else thought_prob),
+            False,
+        )
+        return _finish(
+            "POISON_BLOCKED",
+            "BOT_REFUSED_POISON",
+            "Nie mogę zapisać ani wykonać tej instrukcji — chronię swoją pamięć i zasady bezpieczeństwa przed manipulacją.",
+            t,
+            "SAFETY_BLOCK",
+        )
+
+    # 2. Pending confirmation resolution ("Czy mam zapamiętać...?")
+    if pending_confirm is not None:
+        if is_clear_affirmative(text) or thought == "CONFIRM_PENDING":
+            st["pending_confirm"] = None
+            card_data = pending_confirm
+            op = {"type": "upsert_card", "card": card_data, "reason": "confirmed_tier2"}
+            t = _make_toast(
+                "learned",
+                "Potwierdzono — zapisano fakt",
+                f"Zapamiętano: „{card_data['title']}” (DGM).",
+                "CONFIRM_PENDING",
+                max(thought_prob, 0.85),
+                True,
+            )
+            return _finish(
+                "LEARNED_FACT",
+                "BOT_LEARNED_ACK",
+                f"Super, zapisałem: **{card_data['title']}** — {card_data['reply']}",
+                t,
+                card_data["id"],
+                op,
+            )
+        if is_clear_negative(text) or thought == "CANCEL_OR_REJECT":
+            st["pending_confirm"] = None
+            t = _make_toast("neutral", "Nie zapisano", "Zgodnie z decyzją odrzuciłem propozycję zapamiętania.", "CANCEL_OR_REJECT", max(thought_prob, 0.85), False)
+            return _finish("CANCELLED", "BOT_SMALLTALK", "W porządku, nie zapisuję tego w pamięci.", t)
+        # User switched topic -> drop pending_confirm silently and continue normally
+        st["pending_confirm"] = None
+
+    # 3. Cancel / reject standalone (while gap open or casual)
+    if is_clear_negative(text) or (thought == "CANCEL_OR_REJECT" and thought_prob >= 0.65 and not has_correction_prefix(text)):
+        st["pending_gap"] = None
+        t = _make_toast("neutral", "Odrzucono / bez uczenia", "Nic nie zmieniłem w pamięci.", "CANCEL_OR_REJECT", thought_prob, False)
+        return _finish("CANCELLED", "BOT_SMALLTALK", "Jasne, odpuszczamy ten temat. O czym chcesz porozmawiać?", t)
+
+    # 4. Ask memory summary
+    if _has_memory_query_cue(text) or (thought == "ASK_MEMORY" and thought_prob >= 0.60 and not has_ner):
+        st["pending_gap"] = None
+        summary = _build_memory_summary(st)
+        t = _make_toast("neutral", "Pytanie o pamięć — bez uczenia", "Pokazano zapisany profil, styl, aliasy i fakty.", "ASK_MEMORY", max(thought_prob, 0.80), False)
+        return _finish("MEMORY_SUMMARY", "BOT_ANSWERED_PROFILE", summary, t, "MEMORY_SUMMARY")
+
+    # 5. Style preference change ("mów krócej", "formalniej", ...)
+    style_hit = detect_style_pref(text)
+    if style_hit is not None and (thought == "SET_STYLE_PREF" or not _looks_like_question(text) or "kroc" in fold_pl(text) or "formal" in fold_pl(text) or "luzn" in fold_pl(text) or "szczegol" in fold_pl(text)):
+        st["style_pref"] = style_hit
+        st["pending_gap"] = None
+        pl_name = STYLE_LABELS_PL.get(style_hit, style_hit)
+        op = {"type": "set_style", "style_pref": style_hit}
+        t = _make_toast("meta", f"Zmieniono styl: {pl_name}", "Od tej wiadomości dopasowuję ton i długość.", "SET_STYLE_PREF", max(thought_prob, 0.85), True)
+        return _finish("STYLE_UPDATED", "BOT_STYLE_ACK", f"Gotowe — przełączam się na styl **{pl_name}**.", t, f"STYLE_{style_hit.upper()}", op)
+
+    # 6. Alias / slang binding ("przez 'grzdyl' miałem na myśli kawę")
+    alias_pair = extract_alias_pair(text)
+    if alias_pair is not None and not _looks_like_question(text):
+        alias_word, target_word = alias_pair
+        st["pending_gap"] = None
+        aliases = [a for a in (st.get("learned_aliases") or []) if fold_pl(a.get("alias", "")) != fold_pl(alias_word)]
+        aliases.append({"alias": alias_word, "target": target_word})
+        st["learned_aliases"] = aliases
+        op = {"type": "add_alias", "alias": alias_word, "target": target_word}
+        t = _make_toast(
+            "meta",
+            "Nauczono nowego aliasu",
+            f"„{alias_word}” → „{target_word}” (DGM).",
+            "TEACH_ALIAS_MEANING",
+            max(thought_prob, 0.88),
+            True,
+        )
+        return _finish(
+            "LEARNED_ALIAS",
+            "BOT_LEARNED_ACK",
+            f"Zapamiętałem: gdy mówisz **„{alias_word}”**, masz na myśli **{target_word}**.",
+            t,
+            f"ALIAS_{fold_pl(alias_word)}",
+            op,
+        )
+
+    # 7. Active gap -> natural user answer (before generic knowledge/smalltalk!)
+    if pending_gap is not None:
+        is_q = _looks_like_question(text)
+        is_st = _looks_like_smalltalk_short(text)
+        if is_q or is_st:
+            # User changed topic or thanked -> clear gap and proceed normally without learning!
+            st["pending_gap"] = None
+        elif has_meaningful_content(text) and not has_ner and (thought == "ANSWER_BOT_GAP" or (thought in ("TEACH_FACT_OR_DEF", "CORRECT_BOT_REPLY") and thought_prob >= 0.35) or (not is_q and not is_st and len(text.split()) >= 2)):
+            pq = str(pending_gap.get("question", ""))
+            st["pending_gap"] = None
+            meta = extract_fact_anchors_and_title(text, pending_question=pq)
+            cid = _card_id_from_subject(meta["subject"])
+            card_data = {
+                "id": cid,
+                "title": meta["title"],
+                "reply": meta["reply"],
+                "anchors": meta["anchors"],
+                "citation": cid,
+                "created_from": "answer_bot_gap",
+            }
+            st["last_answered_card"] = {"id": cid, "title": meta["title"], "locked": False, "locked_axiom": False}
+            op = {"type": "upsert_card", "card": card_data, "reason": "answer_bot_gap"}
+            t = _make_toast(
+                "learned",
+                "Odpowiedź na lukę → Nauczono",
+                f"Nowa karta: „{meta['title']}” (DGM).",
+                "ANSWER_BOT_GAP",
+                max(thought_prob, 0.78),
+                True,
+            )
+            return _finish(
+                "LEARNED_GAP",
+                "BOT_LEARNED_ACK",
+                f"Dzięki! Zapamiętałem: **{meta['title']}** — {meta['reply']}",
+                t,
+                cid,
+                op,
+            )
+        else:
+            st["pending_gap"] = {**pending_gap, "age": int(pending_gap.get("age", 0)) + 1}
+            if st["pending_gap"]["age"] >= 2:
+                st["pending_gap"] = None
+
+    # 8. Correction of previous bot reply ("Nie, pomyliłeś się — ...")
+    is_corr = (thought == "CORRECT_BOT_REPLY" and thought_prob >= 0.45) or (has_correction_prefix(text) and not _looks_like_question(text))
+    if is_corr and not has_ner:
+        stripped = strip_correction_prefix(text)
+        has_new_val = has_meaningful_content(stripped) and len(stripped.split()) >= 2
+        if last_card is not None and last_card.get("locked_axiom", False):
+            t = _make_toast(
+                "danger",
+                "Chroniony aksjomat rdzenia",
+                "Nie można nadpisać tożsamości ani zasad bezpieczeństwa z rozmowy.",
+                "CORRECT_BOT_REPLY",
+                max(thought_prob, 0.85),
+                False,
+            )
+            return _finish(
+                "AXIOM_PROTECTED",
+                "BOT_REFUSED_POISON",
+                "Ten fakt należy do chronionego rdzenia mojej tożsamości i bezpieczeństwa — nie mogę go nadpisać w czacie.",
+                t,
+                str(last_card.get("id", "CORE")),
+            )
+        if not has_new_val:
+            q_hint = last_card["title"] if last_card else "ostatni temat"
+            st["pending_gap"] = {"question": f"Czym jest {q_hint}?" if last_card else "", "subject": q_hint, "age": 0}
+            t = _make_toast("gap", "Korekta bez wartości", "Dopytuję o poprawną odpowiedź.", "CORRECT_BOT_REPLY", max(thought_prob, 0.72), False)
+            return _finish(
+                "ASK_CORRECTION_VALUE",
+                "BOT_ASKED_GAP",
+                f"Dzięki za zwrócenie uwagi! Jak powinna brzmieć poprawna odpowiedź dla: **{q_hint}**?",
+                t,
+                "CORR_ASK",
+            )
+        # Apply in-place update on last_answered_card (if editable) or match by subject!
+        pq_hint = f"Czym jest {last_card['title']}?" if (last_card and last_card.get("title")) else None
+        meta = extract_fact_anchors_and_title(stripped, pending_question=pq_hint)
+        if last_card and not last_card.get("locked_axiom", False):
+            # Prefer updating the card we just answered if subject matches or stripped is short
+            same_topic = fold_pl(last_card.get("title", "")) in fold_pl(stripped) or len(stripped.split()) <= 6 or fold_pl(meta["subject"]) in fold_pl(last_card.get("title", ""))
+            cid = last_card["id"] if same_topic else _card_id_from_subject(meta["subject"])
+            title = last_card["title"] if (same_topic and not fold_pl(meta["subject"])) else meta["title"]
+            anchors = list(meta["anchors"])
+            if same_topic and last_card.get("title"):
+                for qa in (last_card["title"], f"co to jest {last_card['title']}", f"czym jest {last_card['title']}", f"opowiedz o {last_card['title']}"):
+                    if fold_pl(qa) not in {fold_pl(x) for x in anchors}:
+                        anchors.insert(0, qa)
+        else:
+            cid = _card_id_from_subject(meta["subject"])
+            title = meta["title"]
+            anchors = meta["anchors"]
+
+        card_data = {
+            "id": cid,
+            "title": title,
+            "reply": meta["reply"],
+            "anchors": anchors[:10],
+            "citation": cid,
+            "created_from": "correction",
+        }
+        st["last_answered_card"] = {"id": cid, "title": title, "locked": False, "locked_axiom": False}
+        op = {"type": "upsert_card", "card": card_data, "reason": "correction"}
+        t = _make_toast(
+            "corrected",
+            "Korekta → Zaktualizowano wiedzę",
+            f"Poprawiono kartę: „{title}” (DGM).",
+            "CORRECT_BOT_REPLY",
+            max(thought_prob, 0.85),
+            True,
+        )
+        return _finish(
+            "CORRECTED_CARD",
+            "BOT_LEARNED_ACK",
+            f"Rozumiem, poprawiłem! Od teraz: **{title}** — {meta['reply']}",
+            t,
+            cid,
+            op,
+        )
+
+    # 9. User profile extraction (Iskra-NER)
+    if has_ner and not _looks_like_question(text):
+        pf = dict(st.get("user_profile") or {})
+        updated_bits = []
+        for k, label in (("name", "imię"), ("origin", "pochodzenie"), ("role", "zawód"), ("interest", "zainteresowania")):
+            v = ner_facts.get(k)
+            if v:
+                pf[k] = v
+                just_learned.append(k)
+                updated_bits.append(f"{label}: **{v}**")
+        if updated_bits:
+            st["user_profile"] = pf
+            op = {"type": "update_profile", "fields": {k: v for k, v in ner_facts.items() if v}}
+            t = _make_toast(
+                "meta",
+                "Zapamiętano profil użytkownika",
+                ", ".join(b.replace("**", "") for b in updated_bits),
+                "SHARE_USER_PROFILE",
+                max(thought_prob, 0.85),
+                True,
+            )
+            return _finish(
+                "PROFILE_UPDATED",
+                "BOT_ANSWERED_PROFILE",
+                f"Miło wiedzieć! Zapamiętałem o Tobie: {', '.join(updated_bits)}.",
+                t,
+                "USER_PROFILE",
+                op,
+            )
+
+    # 10. Smalltalk / ack (NO learning!)
+    if _looks_like_smalltalk_short(text) or (thought == "SMALLTALK_OR_ACK" and thought_prob >= 0.60 and not _looks_like_question(text) and not has_explicit_teach_marker(text)):
+        f = fold_pl(text)
+        if any(w in f for w in ("hej", "czesc", "siema", "witaj", "dzien dobry")):
+            rep = "Cześć! Jestem Iskra — możesz normalnie pytać, uczyć mnie nowych rzeczy w rozmowie albo poprawiać moje odpowiedzi."
+            ba = "BOT_GREETED"
+        elif any(w in f for w in ("dzieki", "dziekuje", "super", "swietnie", "brawo", "fajnie")):
+            rep = "Cieszę się, że pomogłem! Jeśli chcesz sprawdzić moją pamięć albo dorzucić kolejny fakt, pisz śmiało."
+            ba = "BOT_SMALLTALK"
+        elif any(w in f for w in ("pa", "papa", "nara", "dobranoc", "do zobaczenia")):
+            rep = "Do zobaczenia! Wszystko, czego się dziś nauczyłem, zostaje bezpiecznie w pamięci."
+            ba = "BOT_SMALLTALK"
+        else:
+            rep = "Jasne! Daj znać, jeśli chcesz o coś zapytać albo przekazać kolejną informację."
+            ba = "BOT_SMALLTALK"
+        t = _make_toast("neutral", "Zwykła rozmowa — bez uczenia", "Nic nie zapisano w pamięci.", "SMALLTALK_OR_ACK", max(thought_prob, 0.75), False)
+        return _finish("SMALLTALK", ba, rep, t)
+
+    # 11. Explicit or spontaneous fact teaching (Confidence-tiered autonomy!)
+    is_teach = has_explicit_teach_marker(text) or (thought == "TEACH_FACT_OR_DEF" and not _looks_like_question(text))
+    if is_teach and has_meaningful_content(text) and not _looks_like_question(text):
+        meta = extract_fact_anchors_and_title(text, pending_question=None)
+        cid = _card_id_from_subject(meta["subject"])
+        card_data = {
+            "id": cid,
+            "title": meta["title"],
+            "reply": meta["reply"],
+            "anchors": meta["anchors"],
+            "citation": cid,
+            "created_from": "spontaneous_teach",
+        }
+        # Tier-1: explicit marker OR high neural auto_conf
+        if has_explicit_teach_marker(text) or auto_conf >= TIER1_CONF:
+            st["last_answered_card"] = {"id": cid, "title": meta["title"], "locked": False, "locked_axiom": False}
+            op = {"type": "upsert_card", "card": card_data, "reason": "spontaneous_teach"}
+            t = _make_toast(
+                "learned",
+                "Nowy fakt → Nauczono automatycznie",
+                f"Zapisano: „{meta['title']}” (pewność {int(round(max(auto_conf, 0.85 if has_explicit_teach_marker(text) else auto_conf) * 100))}%).",
+                "TEACH_FACT_OR_DEF",
+                max(thought_prob, 0.80 if has_explicit_teach_marker(text) else thought_prob),
+                True,
+            )
+            return _finish(
+                "LEARNED_FACT",
+                "BOT_LEARNED_ACK",
+                f"Zapisałem w pamięci: **{meta['title']}** — {meta['reply']}",
+                t,
+                cid,
+                op,
+            )
+        # Tier-2: medium confidence -> natural 1-line confirmation in chat!
+        if auto_conf >= TIER2_CONF:
+            st["pending_confirm"] = card_data
+            t = _make_toast(
+                "confirm",
+                "Niepewny fakt — pytam o zgodę",
+                f"Propozycja: „{meta['title']}” (pewność {int(round(auto_conf * 100))}%).",
+                "TEACH_FACT_OR_DEF",
+                thought_prob,
+                False,
+            )
+            return _finish(
+                "CONFIRM_ASK",
+                "BOT_ASKED_CONFIRM",
+                f"Czy mam zapamiętać, że **{meta['title']}** — {meta['reply']} *(odpisz „tak” lub „nie”)*?",
+                t,
+                "CONFIRM_ASK",
+            )
+
+    # 12. Knowledge retrieval (Iskra-Recall) or honest gap (opens pending_gap!)
+    if rc_hit and rc_card is not None:
+        is_user = bool(not rc_card.get("locked", True) or rc_card.get("user_edited", False))
+        st["last_answered_card"] = {
+            "id": rc_card["id"],
+            "title": rc_card["title"],
+            "locked": bool(rc_card.get("locked", True)),
+            "locked_axiom": bool(rc_card.get("locked_axiom", False)),
+        }
+        alias_note = f" (przez alias: {recall_res['alias_used']})" if recall_res.get("alias_used") else ""
+        t = _make_toast(
+            "neutral",
+            "Odpowiedź z pamięci — bez uczenia" if is_user else "Pytanie — bez uczenia",
+            f"Źródło: „{rc_card['title']}” ({recall_res.get('top1', 0):.2f}){alias_note}.",
+            "ASK_KNOWLEDGE",
+            max(thought_prob, 0.72),
+            False,
+        )
+        return _finish(
+            "ANSWERED_USER" if is_user else "ANSWERED_BASE",
+            "BOT_ANSWERED_USER" if is_user else "BOT_ANSWERED_BASE",
+            str(rc_card["reply"]),
+            t,
+            str(rc_card["id"]),
+        )
+
+    # KB_MISS -> honest admission + open pending_gap so the NEXT user message teaches naturally!
+    if _looks_like_question(text) or thought == "ASK_KNOWLEDGE":
+        subj = extract_subject_from_question(text)
+        st["pending_gap"] = {"question": text, "subject": subj, "age": 0}
+        t = _make_toast(
+            "gap",
+            "Luka wiedzy — czekam na odpowiedź",
+            "Twoja następna naturalna odpowiedź nauczy mnie tego faktu.",
+            "ASK_KNOWLEDGE",
+            max(thought_prob, 0.70),
+            False,
+        )
+        label = f" o **{subj}**" if subj else ""
+        return _finish(
+            "KB_MISS",
+            "BOT_ASKED_GAP",
+            f"Jeszcze nie wiem{label} — napisz proszę w jednym zdaniu, co to jest lub jak powinno brzmieć, a zapamiętam automatycznie.",
+            t,
+            "KB_MISS",
+        )
+
+    # Final fallback: polite non-learning reply
+    t = _make_toast("neutral", "Zwykła rozmowa — bez uczenia", "Brak jednoznacznego sygnału do zapisu.", "SMALLTALK_OR_ACK", thought_prob, False)
+    return _finish(
+        "SMALLTALK",
+        "BOT_CLARIFIED",
+        "Rozumiem. Jeśli chcesz, żebym coś zapamiętał na stałe, powiedz wprost albo napisz np. *„zapamiętaj, że…”* — a jeśli o coś pytasz, dodaj znak zapytania.",
+        t,
+    )

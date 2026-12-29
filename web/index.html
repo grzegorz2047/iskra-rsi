@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Iskra — Autonomiczny Czat RSI · Poziom 6 DGM Lab</title>
+  <link rel="stylesheet" href="./style.css?v=3" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" aria-hidden="true"></div>
+        <div>
+          <div class="brand-title">
+            Iskra
+            <span class="brand-pill" id="version-pill">v1</span>
+            <span class="brand-pill pill-gen" id="gen-pill">Gen 0</span>
+            <span class="brand-pill pill-mode" id="mode-pill">WASM</span>
+          </div>
+          <div class="brand-sub">4 lokalne modele ONNX WASM + bramka AIM · Autonomiczne uczenie RSI bez przycisków „Popraw / Naucz”</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="toast-mode-btn" class="ghost-btn" type="button" title="Przełącz szczegółowość powiadomień">
+          Powiadomienia: <strong id="toast-mode-label">Wszystkie</strong>
+        </button>
+        <button id="reset-btn" class="ghost-btn" type="button" title="Zresetuj rozmowę i pamięć do v1">
+          Nowa sesja
+        </button>
+        <button id="drawer-toggle-btn" class="accent-btn" type="button" aria-expanded="false">
+          🧠 Pamięć · Graf · DGM
+        </button>
+      </div>
+    </header>
+
+    <!-- Variation Tabs (Poziom 6 = default main page!) -->
+    <nav class="level-tabs" role="tablist" aria-label="Wariacje i poziomy Iskry">
+      <button type="button" class="level-tab active" data-level="l6" role="tab" aria-selected="true">🧬 Poziom 6 · DGM Lab</button>
+      <button type="button" class="level-tab" data-level="l23" role="tab" aria-selected="false">🕸 Poziom 2+3 · Graf i Wątek</button>
+      <button type="button" class="level-tab" data-level="l45" role="tab" aria-selected="false">🌙 Poziom 4+5 · Uczeń + LoRA</button>
+      <button type="button" class="level-tab" data-level="l1" role="tab" aria-selected="false">⚡ Poziom 1 · Klasyczna Iskra</button>
+      <button type="button" class="level-tab" data-level="roadmap" role="tab" aria-selected="false">🗺 Mapa Poziomów</button>
+    </nav>
+
+    <!-- Floating Notification Box (Toast Stack) -->
+    <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Chat Column (Levels 1-6) -->
+      <main id="chat-view" class="chat-column">
+        <div id="level-banner" class="level-banner"></div>
+        <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
+
+        <div class="composer-wrap">
+          <div id="quick-prompts" class="quick-prompts" aria-label="Przykłady rozmowy"></div>
+          <form id="chat-form" class="chat-form">
+            <textarea
+              id="chat-input"
+              rows="1"
+              placeholder="Napisz naturalnie — gdy nie wiem, dopytam i nauczę się z Twojej odpowiedzi…"
+              autocomplete="off"
+              disabled
+            ></textarea>
+            <button id="send-btn" type="submit" disabled>Wyślij</button>
+          </form>
+          <div class="composer-footnote">
+            <span id="status-line">Ładowanie 4 lokalnych modeli ONNX Runtime WASM…</span>
+          </div>
+        </div>
+      </main>
+
+      <!-- Roadmap View (Tab 5) -->
+      <main id="roadmap-view" class="roadmap-column" hidden>
+        <div class="roadmap-card">
+          <div class="roadmap-head">
+            <div>
+              <h2>🗺 Mapa Poziomów Iskry (1 → 6)</h2>
+              <p class="muted">Pełny dokument architektoniczny zapisany w repozytorium jako <code>docs/ROADMAP_LEVELS.md</code>.</p>
+            </div>
+            <div class="btn-row">
+              <a class="accent-btn link-btn" href="./aim-gate.html" target="_blank" rel="noopener">⚙ Otwórz bramkę AIM (WASM)</a>
+              <a class="ghost-btn link-btn" href="./docs/ROADMAP_LEVELS.md" target="_blank" rel="noopener">📄 Plik Markdown</a>
+            </div>
+          </div>
+          <div id="roadmap-content" class="roadmap-grid">
+            <article class="rm-item"><h3>Poziom 1 — Baza + Import/Eksport</h3><p>32 bazowe karty (6 chronionych aksjomatów + 26 edytowalnych), szybki zapis bez zbędnego re-eksportu wag, import notatek <code>.txt/.md</code> oraz eksport/import całego „mózgu” JSON.</p></article>
+            <article class="rm-item"><h3>Poziom 2 — Pamięć wątku i sprzeczności</h3><p>Stos aktywnych tematów (<code>activeTopics</code>), koreferencja (<em>„Dopisz jeszcze, że…”</em>, <em>„A gdzie on mieszka?”</em>), dopisywanie bez nadpisywania oraz wykrywanie konfliktów z historią zmian.</p></article>
+            <article class="rm-item"><h3>Poziom 3 — Graf Wiedzy Multi-Hop</h3><p>Ekstrakcja trójek <code>(Podmiot → Relacja → Wartość)</code> i 2-krokowe łączenie kropek: <em>„Liderem projektu Feniks jest Marek”</em> + <em>„Marek mieszka w Krakowie”</em> → <em>„Gdzie mieszka lider projektu Feniks?”</em>. Żywy wykres SVG w panelu bocznym.</p></article>
+            <article class="rm-item"><h3>Poziom 4 — Aktywna ciekawość i Sen</h3><p>Proaktywne pytania uzupełniające dla niepełnych węzłów grafu oraz tryb <strong>Sen / Konsolidacja</strong> (scalanie duplikatów, parafrazy kotwic, przebudowa grafu).</p></article>
+            <article class="rm-item"><h3>Poziom 5 — Browser LoRA + Voice v2</h3><p>Lekki adapter <code>RecallLoraAdapter</code> (<code>64×8×64</code> Float32) działający bezpośrednio na wyjściu zamrożonego <code>chat_recall.onnx</code> z bramką anty-regresyjną oraz adaptacyjny styl wypowiedzi.</p></article>
+            <article class="rm-item rm-highlight"><h3>Poziom 6 — Darwin Gödel Machine + AIM</h3><p>Drzewo pokoleń genotypów DGM z mutacjami, ewaluacją na realnych kliknięciach <strong>↶ Cofnij</strong> i formalną polityką bezpieczeństwa skompilowaną w języku <strong><code>aim</code></strong> (<code>aim/dgm_gate.aim</code> → <code>aim-gate.html</code>).</p></article>
+          </div>
+          <div id="roadmap-md-raw" class="mono-box" style="margin-top:14px;">Ładowanie dokumentu z ./docs/ROADMAP_LEVELS.md…</div>
+        </div>
+      </main>
+
+      <!-- Collapsible Right Drawer (CLOSED by default) -->
+      <aside id="inspector-drawer" class="drawer" hidden aria-label="Pamięć, graf wiedzy, myśli AI i panel DGM">
+        <div class="drawer-header">
+          <div class="tabs" role="tablist">
+            <button class="tab active" data-tab="memory" role="tab" aria-selected="true">Pamięć</button>
+            <button class="tab" data-tab="graph" role="tab" aria-selected="false">Graf</button>
+            <button class="tab" data-tab="thoughts" role="tab" aria-selected="false">Myśli AI</button>
+            <button class="tab" data-tab="dgm" role="tab" aria-selected="false">DGM</button>
+          </div>
+          <button id="drawer-close-btn" class="icon-btn" type="button" aria-label="Zamknij panel">×</button>
+        </div>
+
+        <div class="drawer-body">
+          <!-- Tab 1: Memory + Notes Import + Brain Export/Import -->
+          <section id="tab-memory" class="tab-panel active">
+            <div class="card-block">
+              <h3>Twój profil i styl</h3>
+              <div id="profile-summary" class="muted">Jeszcze pusty — przedstaw się naturalnie w rozmowie.</div>
+            </div>
+            <div class="card-block">
+              <h3>Notatki i przenoszenie mózgu (Poziom 1)</h3>
+              <div class="btn-row">
+                <button id="import-notes-btn" class="ghost-btn" type="button">📥 Import .txt/.md</button>
+                <button id="export-brain-btn" class="ghost-btn" type="button">💾 Eksport JSON</button>
+                <button id="import-brain-btn" class="ghost-btn" type="button">📂 Import JSON</button>
+              </div>
+              <input id="import-notes-file" type="file" accept=".txt,.md" hidden />
+              <input id="import-brain-file" type="file" accept=".json" hidden />
+            </div>
+            <div class="card-block">
+              <h3>Wyuczone aliasy (<span id="aliases-count">0</span>)</h3>
+              <div id="aliases-list" class="list-stack muted">Brak aliasów.</div>
+            </div>
+            <div class="card-block">
+              <h3>Nowe i poprawione fakty (<span id="cards-count">0</span>)</h3>
+              <div id="user-cards-list" class="list-stack muted">Brak nowych kart — porozmawiaj, aby nauczyć Iskrę.</div>
+            </div>
+          </section>
+
+          <!-- Tab 2: Knowledge Graph (Levels 2+3) -->
+          <section id="tab-graph" class="tab-panel" hidden>
+            <div class="card-block">
+              <h3>Graf wiedzy (SVG · Multi-Hop)</h3>
+              <div id="graph-svg-wrap"></div>
+            </div>
+            <div class="card-block">
+              <h3>Trójki (<span id="triples-count">0</span>)</h3>
+              <div id="triples-list" class="list-stack muted">Brak trójek.</div>
+            </div>
+            <div class="card-block">
+              <h3>Wykryte sprzeczności (<span id="conflicts-count">0</span>)</h3>
+              <div id="conflicts-list" class="list-stack muted">Brak konfliktów.</div>
+            </div>
+          </section>
+
+          <!-- Tab 3: Live Thoughts -->
+          <section id="tab-thoughts" class="tab-panel" hidden>
+            <div class="card-block">
+              <h3>Ostatnia decyzja: <span id="last-thought-name">—</span></h3>
+              <div id="last-thought-meta" class="muted">Wyślij wiadomość, aby zobaczyć żywe prawdopodobieństwa 4 modeli ONNX.</div>
+              <div id="thought-bars" class="bar-list"></div>
+            </div>
+            <div class="card-block">
+              <h3>Most modeli (Recall / LoRA / NER / Wątek)</h3>
+              <div id="bridge-debug" class="mono-box muted">—</div>
+            </div>
+          </section>
+
+          <!-- Tab 4: DGM & Generations (Levels 4+5+6) -->
+          <section id="tab-dgm" class="tab-panel" hidden>
+            <div class="card-block">
+              <h3>Ewolucja DGM &amp; Konsolidacja</h3>
+              <div class="btn-row">
+                <button id="evolve-btn" class="accent-btn" type="button">🧬 Ewoluuj pokolenie</button>
+                <button id="sleep-btn" class="ghost-btn" type="button">🌙 Sen / Konsolidacja</button>
+                <button id="selfplay-btn" class="ghost-btn" type="button">↻ Self-Play</button>
+                <button id="rollback-btn" class="ghost-btn" type="button" disabled>↶ Cofnij wersję</button>
+              </div>
+              <div id="rsi-metrics-line" class="muted" style="margin-top:8px;">—</div>
+              <div style="margin-top:8px;">
+                <a class="ghost-btn link-btn" href="./aim-gate.html" target="_blank" rel="noopener">⚙ Bramka DGM w AIM (WASM)</a>
+              </div>
+            </div>
+            <div class="card-block">
+              <h3>Drzewo pokoleń DGM (Poziom 6)</h3>
+              <div id="dgm-tree" class="list-stack muted">—</div>
+            </div>
+            <div class="card-block">
+              <h3>Benchmark offline (5 seedów · ślepy test)</h3>
+              <div id="benchmark-table" class="table-wrap muted">Ładowanie…</div>
+            </div>
+            <div class="card-block">
+              <h3>Historia wersji</h3>
+              <div id="version-history" class="list-stack muted">Brak wpisów.</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="./app.mjs?v=3"></script>
+</body>
+</html>

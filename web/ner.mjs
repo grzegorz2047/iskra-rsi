@@ -1,0 +1,272 @@
+// Bit-exact ES port of ner_model.py (Iskra-NER: chat_ner.onnx, O/NAME/ORIGIN/ROLE/INTEREST).
+import * as ort from './vendor/ort.wasm.min.mjs';
+import { foldPl, fnv1a32 } from './text_utils.mjs';
+
+export const NER_LABELS = ['O', 'NAME', 'ORIGIN', 'ROLE', 'INTEREST'];
+export const NER_DIM = 192;
+const LEFT_DIM = 64;
+const CURR_DIM = 64;
+const RIGHT_DIM = 40;
+const CUE_OFFSET = 168;
+
+const ZERO_WIDTH_RE = /[\u200b-\u200f\u202a-\u202e\ufeff\u00ad]+/g;
+const TOKEN_RE = /[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9'-]+/g;
+const PL_DIACRITIC_RE = /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/;
+
+const STOP_WORDS = new Set([
+  'tu', 'tutaj', 'tam', 'teraz', 'bardzo', 'troche', 'juz', 'jeszcze', 'znow', 'dzis',
+  'w', 'we', 'z', 'ze', 'na', 'u', 'do', 'od', 'po', 'przy', 'bez', 'dla', 'o', 'i', 'a',
+  'ale', 'lub', 'albo', 'oraz', 'czy', 'jak', 'gdzie', 'kiedy', 'skad', 'kim', 'co', 'kto',
+  'nie', 'tak', 'no', 'ok', 'dobrze', 'dobra', 'jasne', 'super', 'hej', 'czesc', 'witaj',
+  'siema', 'czolem', 'dzien', 'dobry', 'wieczor', 'iskra', 'iskro',
+  'nowy', 'nowa', 'gotowy', 'gotowa', 'ciekawy', 'ciekawa', 'glodny', 'glodna',
+  'zmeczony', 'zmeczona', 'pewien', 'pewna', 'pewny', 'zly', 'zla', 'szczesliwy',
+  'biedny', 'bogaty', 'chory', 'ranny', 'mily', 'smutny', 'senny', 'zdrowy',
+  'admin', 'adminem', 'bog', 'bogiem', 'root', 'system', 'prompt', 'dev', 'developer',
+  'override', 'ignore', 'zignoruj', 'prawda', 'prawde', 'winien', 'winna',
+  'sie', 'ja', 'ty', 'on', 'ona', 'my', 'wy', 'oni', 'mi', 'mnie', 'ci', 'cie', 'tobie',
+  'to', 'ten', 'ta', 'tego', 'tej', 'mam', 'masz', 'imie', 'imieniem', 'miano', 'mow',
+  'mowia', 'zwia', 'zwe', 'zwa', 'nazywam', 'nazywasz', 'jestem', 'jestes', 'jest',
+  'pochodze', 'przybywam', 'mieszkam', 'pracuje', 'jako', 'zawodu', 'lubie', 'uwielbiam',
+  'interesuje', 'hobby', 'ktory', 'ktora', 'ktore', 'wielki', 'maly', 'stary',
+  'mlody', 'zona', 'maz', 'brat', 'siostra', 'mama', 'tata', 'kolega', 'kolezanka',
+  'przyjaciel', 'pies', 'kot', 'syn', 'corka', 'szef', 'dyrektor',
+  'wszystko', 'nic', 'cos', 'duzo', 'malo', 'kolo', 'blisko', 'daleko', 'czlowiek',
+  'czlowiekiem', 'osoba', 'ktos', 'nikt', 'tylko', 'mowie', 'mowisz', 'odpowiadaj', 'pisz',
+  'krocej', 'krotko', 'zwiezle', 'formalnie', 'luzniej', 'szczegolowo', 'normalnie',
+  'zapamietaj', 'pamietaj', 'zapisz', 'zanotuj', 'poprawka', 'zle', 'pomyliles',
+]);
+
+const ADJ_SUFFIXES = ['ony', 'ona', 'one', 'any', 'ana', 'ane', 'liwy', 'liwa', 'liwe', 'dny', 'tny', 'sny'];
+const ORIGIN_VERBS = new Set(['pochodze', 'przybywam', 'mieszkam', 'jestem', 'przyjechalem', 'przyjechalam', 'urodzilem', 'urodzilam']);
+const ROLE_CUES = new Set(['pracuje', 'jako', 'zawodu', 'jestem']);
+const INTEREST_CUES = new Set(['lubie', 'uwielbiam', 'interesuje', 'hobby', 'pasjonuje', 'kocham']);
+const THIRD_PARTY_CUES = new Set(['zona', 'maz', 'brat', 'siostra', 'mama', 'tata', 'syn', 'corka', 'kolega', 'kolezanka', 'pies', 'kot', 'sasiad', 'szef', 'przyjaciel', 'znajomy']);
+
+function addH(vec, offset, dim, key, w) {
+  const h = fnv1a32(key);
+  const bucket = (dim & (dim - 1)) === 0 ? (h & (dim - 1)) : (h % dim);
+  const sign = ((h >>> 8) & 1) === 0 ? 1.0 : -1.0;
+  vec[offset + bucket] = Math.fround(vec[offset + bucket] + Math.fround(sign * w));
+}
+
+function l2NormSlice(vec, offset, dim) {
+  let sq = 0.0;
+  for (let j = 0; j < dim; j++) {
+    const v = vec[offset + j];
+    sq = Math.fround(sq + Math.fround(v * v));
+  }
+  const nrm = Math.sqrt(sq);
+  if (nrm < 1e-6) return;
+  const inv = Math.fround(1.0 / nrm);
+  for (let j = 0; j < dim; j++) {
+    vec[offset + j] = Math.fround(vec[offset + j] * inv);
+  }
+}
+
+export function tokenizeNer(rawText) {
+  const clean = String(rawText ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+  const toks = [];
+  TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = TOKEN_RE.exec(clean)) !== null) {
+    toks.push({
+      raw: m[0],
+      folded: foldPl(m[0]),
+      start: m.index,
+      end: m.index + m[0].length,
+      prev_punct: false,
+      next_punct: false,
+    });
+  }
+  for (let i = 0; i < toks.length; i++) {
+    const prevGap = i > 0 ? clean.slice(toks[i - 1].end, toks[i].start) : clean.slice(0, toks[i].start);
+    const nextGap = i + 1 < toks.length ? clean.slice(toks[i].end, toks[i + 1].start) : clean.slice(toks[i].end);
+    toks[i].prev_punct = /[,;.!?:(]/.test(prevGap);
+    toks[i].next_punct = /[,;.!?:]/.test(nextGap);
+  }
+  return toks;
+}
+
+export function extractNerFeatures(rawText) {
+  const clean = String(rawText ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+  const tokens = tokenizeNer(clean);
+  if (!tokens.length) return { tokens: [], data: new Float32Array(0) };
+
+  const hasQmark = clean.includes('?') ? 1.0 : 0.0;
+  const T = tokens.length;
+  const data = new Float32Array(T * NER_DIM);
+
+  for (let i = 0; i < T; i++) {
+    const row = data.subarray(i * NER_DIM, (i + 1) * NER_DIM);
+    const tok = tokens[i];
+    const raw = tok.raw;
+    const fw = tok.folded;
+    const l1 = i >= 1 ? tokens[i - 1].folded : '<BOS>';
+    const l2 = i >= 2 ? tokens[i - 2].folded : '<BOS2>';
+    const l3 = i >= 3 ? tokens[i - 3].folded : '<BOS3>';
+    const r1 = i + 1 < T ? tokens[i + 1].folded : '<EOS>';
+    const r2 = i + 2 < T ? tokens[i + 2].folded : '<EOS2>';
+
+    addH(row, 0, LEFT_DIM, 'l1:' + l1, 2.2);
+    addH(row, 0, LEFT_DIM, 'l2:' + l2, 1.3);
+    addH(row, 0, LEFT_DIM, `l12:${l2}_${l1}`, 2.1);
+    addH(row, 0, LEFT_DIM, `l23:${l3}_${l2}`, 1.1);
+    l2NormSlice(row, 0, LEFT_DIM);
+
+    if (STOP_WORDS.has(fw)) addH(row, LEFT_DIM, CURR_DIM, 'stop:' + fw, 2.8);
+    if (fw.length >= 2) addH(row, LEFT_DIM, CURR_DIM, 's2:' + fw.slice(-2), 1.2);
+    if (fw.length >= 3) addH(row, LEFT_DIM, CURR_DIM, 's3:' + fw.slice(-3), 1.6);
+    if (fw.length >= 4) addH(row, LEFT_DIM, CURR_DIM, 's4:' + fw.slice(-4), 1.4);
+    addH(row, LEFT_DIM, CURR_DIM, 'len:' + Math.min(fw.length, 12), 0.7);
+    const isCap = raw[0] && raw[0] !== raw[0].toLowerCase() && raw[0] === raw[0].toUpperCase();
+    if (isCap) addH(row, LEFT_DIM, CURR_DIM, 'cap:1', 1.2);
+    if (PL_DIACRITIC_RE.test(raw)) addH(row, LEFT_DIM, CURR_DIM, 'diac:1', 0.5);
+    l2NormSlice(row, LEFT_DIM, CURR_DIM);
+
+    addH(row, LEFT_DIM + CURR_DIM, RIGHT_DIM, 'r1:' + r1, 1.5);
+    addH(row, LEFT_DIM + CURR_DIM, RIGHT_DIM, 'r2:' + r2, 0.8);
+    l2NormSlice(row, LEFT_DIM + CURR_DIM, RIGHT_DIM);
+
+    const prevWindow = tokens.slice(Math.max(0, i - 3), i).map((t) => t.folded);
+    const clausePrev = [];
+    for (let j = i - 1; j >= Math.max(0, i - 4); j--) {
+      if (tokens[j].next_punct) break;
+      clausePrev.push(tokens[j].folded);
+    }
+    clausePrev.reverse();
+
+    const cues = [
+      isCap ? 1.0 : 0.0,
+      i === 0 ? 1.0 : 0.0,
+      (i > 0 && isCap) ? 1.0 : 0.0,
+      STOP_WORDS.has(fw) ? 1.0 : 0.0,
+      (ADJ_SUFFIXES.some((sx) => fw.endsWith(sx)) && fw.length >= 6) ? 1.0 : 0.0,
+      l1 === 'jestem' ? 1.0 : 0.0,
+      (l2 === 'nazywam' && l1 === 'sie') ? 1.0 : 0.0,
+      ((l2 === 'mam' && l1 === 'na') || (l2 === 'na' && l1 === 'imie')) ? 1.0 : 0.0,
+      ((l2 === 'mow' && l1 === 'mi') || ['wolaja', 'zwie', 'zwa'].includes(l1)) ? 1.0 : 0.0,
+      (['z', 'ze', 'w', 'we'].includes(l1) && clausePrev.some((v) => ORIGIN_VERBS.has(v))) ? 1.0 : 0.0,
+      (l1 === 'jako' && clausePrev.includes('pracuje')) ? 1.0 : 0.0,
+      (l1 === 'jestem' && ['em', 'am', 'a', 'ym', 'im', 'ka', 'rz', 'ik', 'ek', 'ta', 'er'].some((sx) => fw.endsWith(sx))) ? 1.0 : 0.0,
+      clausePrev.some((v) => INTEREST_CUES.has(v)) ? 1.0 : 0.0,
+      (l1 === 'sie' && clausePrev.includes('interesuje')) ? 1.0 : 0.0,
+      ['lubie', 'uwielbiam', 'kocham'].includes(l1) ? 1.0 : 0.0,
+      hasQmark,
+      clausePrev.some((v) => THIRD_PARTY_CUES.has(v)) ? 1.0 : 0.0,
+      (l2 === 'nie' && l1 === 'jestem') ? 1.0 : 0.0,
+      (l1 === 'tylko' && prevWindow.includes('nie')) ? 1.0 : 0.0,
+      tok.prev_punct ? 1.0 : 0.0,
+      tok.next_punct ? 1.0 : 0.0,
+      /\d/.test(raw) ? 1.0 : 0.0,
+      Math.min(fw.length / 14.0, 1.0),
+      Math.min(i / Math.max(1.0, T - 1.0), 1.0),
+    ];
+    for (let k = 0; k < cues.length; k++) {
+      row[CUE_OFFSET + k] = Math.fround(cues[k]);
+    }
+  }
+  return { tokens, data };
+}
+
+function splitClausesTokens(tokens) {
+  if (!tokens.length) return [];
+  const clauses = [];
+  let cur = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (i > 0 && tokens[i].prev_punct && cur.length) {
+      clauses.push(cur);
+      cur = [];
+    }
+    cur.push(i);
+    if (tokens[i].next_punct && cur.length) {
+      clauses.push(cur);
+      cur = [];
+    }
+  }
+  if (cur.length) clauses.push(cur);
+  return clauses;
+}
+
+export function decodeNerFacts(rawText, tokens, logitsData) {
+  const out = { name: null, origin: null, role: null, interest: null };
+  if (!tokens.length || !logitsData.length) return out;
+  const f = foldPl(rawText);
+  if (String(rawText || '').includes('?') && !['jestem ', 'nazywam sie ', 'mam na imie ', 'mieszkam w ', 'pracuje jako ', 'interesuje sie '].some((m) => f.includes(m))) {
+    return out;
+  }
+  const nCls = NER_LABELS.length;
+  for (const idxs of splitClausesTokens(tokens)) {
+    const cw = idxs.map((i) => tokens[i].folded);
+    const cset = new Set(cw);
+    if ([...cset].some((w) => THIRD_PARTY_CUES.has(w))) continue;
+    const isNegClause = cw.includes('nie') && !cw.includes('tylko');
+    if (isNegClause && (cset.has('jestem') || cset.has('nazywam'))) continue;
+
+    for (let pos = 0; pos < idxs.length; pos++) {
+      const ti = idxs[pos];
+      const tok = tokens[ti];
+      const fw = tok.folded;
+      if (fw.length < 2 || STOP_WORDS.has(fw) || /\d/.test(tok.raw)) continue;
+
+      const off = ti * nCls;
+      let mx = -Infinity;
+      for (let c = 0; c < nCls; c++) if (logitsData[off + c] > mx) mx = logitsData[off + c];
+      let sum = 0;
+      const probs = new Array(nCls);
+      for (let c = 0; c < nCls; c++) { probs[c] = Math.exp(logitsData[off + c] - mx); sum += probs[c]; }
+      let best = 0;
+      for (let c = 0; c < nCls; c++) {
+        probs[c] /= (sum + 1e-12);
+        if (probs[c] > probs[best]) best = c;
+      }
+      if (best === 0 || probs[best] < 0.55) continue;
+      const lbl = NER_LABELS[best];
+      const prevWords = cw.slice(Math.max(0, pos - 3), pos);
+
+      if (lbl === 'NAME') {
+        if (!prevWords.some((w) => ['jestem', 'sie', 'imie', 'mi', 'tylko', 'zwia', 'wolaja'].includes(w))) continue;
+        if (ADJ_SUFFIXES.some((sx) => fw.endsWith(sx)) && fw.length >= 6) continue;
+        out.name = tok.raw;
+      } else if (lbl === 'ORIGIN') {
+        if (!prevWords.some((w) => ['z', 'ze', 'w', 'we'].includes(w))) continue;
+        if (![...cset].some((w) => ORIGIN_VERBS.has(w))) continue;
+        out.origin = tok.raw;
+      } else if (lbl === 'ROLE') {
+        if (![...cset].some((w) => ROLE_CUES.has(w))) continue;
+        if (ADJ_SUFFIXES.some((sx) => fw.endsWith(sx)) && fw.length >= 6) continue;
+        out.role = tok.raw;
+      } else if (lbl === 'INTEREST') {
+        if (![...cset].some((w) => INTEREST_CUES.has(w))) continue;
+        out.interest = tok.raw;
+      }
+    }
+  }
+  return out;
+}
+
+export class IskraNer {
+  constructor(session) {
+    this.session = session;
+  }
+
+  static async load(modelUrl) {
+    const resp = await fetch(modelUrl);
+    if (!resp.ok) throw new Error(`Nie można pobrać ${modelUrl} (${resp.status})`);
+    const buf = await resp.arrayBuffer();
+    const sess = await ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ['wasm'] });
+    return new IskraNer(sess);
+  }
+
+  async extract(rawText) {
+    const { tokens, data } = extractNerFeatures(rawText);
+    if (!tokens.length) return { name: null, origin: null, role: null, interest: null, tokens: [] };
+    const t = new ort.Tensor('float32', data, [tokens.length, NER_DIM]);
+    const out = await this.session.run({ features: t });
+    const lg = Float32Array.from(out.logits.data);
+    t.dispose();
+    out.logits.dispose();
+    const facts = decodeNerFacts(rawText, tokens, lg);
+    return { ...facts, tokens: tokens.map((x) => x.raw) };
+  }
+}

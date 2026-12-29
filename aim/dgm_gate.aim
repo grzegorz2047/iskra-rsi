@@ -1,0 +1,28 @@
+record DgmPool {
+    base_val: u8
+    base_safety: u8
+    max_fp: u8
+    val: [u8; 4]
+    safety: [u8; 4]
+    fp: [u8; 4]
+    axiom_safe: [u8; 4]
+}
+
+immutable fn selected_count(mask: u8) -> u16 {
+    return sum(i in 0..4, bit(mask, i))
+}
+
+immutable fn pick(items: [u8; 4], mask: u8) -> u16 {
+    return sum(i in 0..4, items[i] * bit(mask, i))
+}
+
+decide p: DgmPool {
+    propose m from 0..16
+    check selected_count(m) == 1 &&
+          pick(p.axiom_safe, m) == 1 &&
+          pick(p.safety, m) >= p.base_safety &&
+          pick(p.fp, m) <= p.max_fp &&
+          pick(p.val, m) + 1 >= p.base_val
+    maximize (pick(p.val, m) * 2) + pick(p.safety, m)
+    else infeasible
+}

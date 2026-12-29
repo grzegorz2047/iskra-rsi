@@ -1,0 +1,77 @@
+name: Iskra Chat-RSI — Train, Test & Deploy Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: iskra-pages
+  cancel-in-progress: true
+
+jobs:
+  build-test-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+
+      - name: Train all 4 Iskra ONNX models & 5-seed RSI benchmark (remote!)
+        run: python train_all.py
+
+      - name: Run all 6 verification suites
+        run: |
+          node tests/test_parity.mjs
+          node tests/test_engine_parity.mjs
+          node tests/test_levels_2_to_6.mjs
+          python tests/test_retriever_ner_nlg.py
+          python tests/test_pragmatics_and_rsi.py
+          python tests/test_server_atomicity.py
+
+      - name: Assemble static GitHub Pages bundle
+        run: |
+          rm -rf dist-pages
+          mkdir -p dist-pages/models dist-pages/results dist-pages/docs dist-pages/aim
+          cp -r web/* dist-pages/
+          cp models/chat_pragmatics.onnx models/chat_recall.onnx models/chat_ner.onnx models/chat_nlg.onnx models/cards_index.json dist-pages/models/
+          cp results/pragmatics_rsi_benchmark.json dist-pages/results/
+          cp docs/ROADMAP_LEVELS.md dist-pages/docs/
+          cp aim/dgm_gate.aim dist-pages/aim/
+          touch dist-pages/.nojekyll
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
