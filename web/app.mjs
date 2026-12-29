@@ -12,10 +12,10 @@ import {
   extractTriplesFromText, upsertTriples, answerMultiHop,
   resolveCoreferenceAndAppend, detectCardConflict, renderGraphSvg,
 } from './knowledge_graph.mjs';
-import { suggestCuriosityQuestion, aimDgmGateSelect } from './lora_and_dgm.mjs';
+import { suggestCuriosityQuestion, aimDgmGateSelect } from './lora_and_dgm.mjs?v=6';
 import { extractRetrieverFeatures } from './retriever.mjs';
 import { detectInjection } from './text_utils.mjs';
-import { HybridRsiStore } from './browser_rsi_engine.mjs';
+import { HybridRsiStore } from './browser_rsi_engine.mjs?v=6';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;

@@ -351,8 +351,10 @@ function fallbackScoreGenome(genome, feedbackLogs = [], userCardsCount = 0) {
 export class DgmEvolutionArchive {
   constructor(saved = null) {
     if (saved && Array.isArray(saved.generations) && saved.generations.length) {
-      this.generations = saved.generations;
-      this.activeId = saved.activeId || saved.generations[saved.generations.length - 1].id;
+      this.generations = saved.generations.map((g) => (
+        g && g.metrics ? { ...g, score: aimDgmGateScore(g.metrics) } : g
+      ));
+      this.activeId = saved.activeId || this.generations[this.generations.length - 1].id;
       this.feedbackLogs = Array.isArray(saved.feedbackLogs) ? saved.feedbackLogs : [];
       this.feedbackTraces = Array.isArray(saved.feedbackTraces) ? saved.feedbackTraces : [];
       this.lastReport = saved.lastReport || null;

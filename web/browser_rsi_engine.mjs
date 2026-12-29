@@ -2,7 +2,7 @@
 import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs';
 import { extractRetrieverFeatures } from './retriever.mjs';
 import { createEmptyGraph, extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs';
-import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation } from './lora_and_dgm.mjs';
+import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation } from './lora_and_dgm.mjs?v=6';
 
 const LS_KEY = 'iskra_rsi_state_v2';
 
