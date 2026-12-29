@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   evaluateMathExpr, detectMathToolCall, extractMathFormula,
@@ -288,6 +288,10 @@ assert.equal(WIDE_GUARD_PAIRS.length, 180, 'WIDE_GUARD_PAIRS has 180 pairs');
 const mathOnnxPath = path.join(ROOT, 'models', 'chat_math.onnx');
 if (fs.existsSync(mathOnnxPath)) {
   const ort = await import('../web/vendor/ort.wasm.min.mjs');
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+  ort.env.wasm.wasmPaths = pathToFileURL(path.join(ROOT, 'web', 'vendor')).href + '/';
+  ort.env.logLevel = 'error';
   const { IskraMathNet } = await import('../web/math_runtime.mjs');
   const buf = fs.readFileSync(mathOnnxPath);
   const session = await ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ['wasm'] });
