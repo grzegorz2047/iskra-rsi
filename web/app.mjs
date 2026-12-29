@@ -16,7 +16,7 @@ import {
 import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=8';
 import { extractRetrieverFeatures } from './retriever.mjs';
 import { detectInjection, foldPl } from './text_utils.mjs?v=8';
-import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=8';
+import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=9';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;

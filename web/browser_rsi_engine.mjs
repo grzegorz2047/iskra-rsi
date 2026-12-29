@@ -516,6 +516,7 @@ export class HybridRsiStore {
   }
 
   async applyServerlessLearnOp(op, recallModel, opts = null) {
+    let truncated = false;
     if (!op) return { ok: false, accepted: false, reason: 'Brak operacji.' };
     const skipSnap = Boolean(opts?.skipSnap);
     const skipSave = Boolean(opts?.skipSave);
@@ -530,7 +531,7 @@ export class HybridRsiStore {
         return { ok: false, accepted: false, reason: 'Zablokowano próbę zatrucia pamięci (prompt injection / XSS).' };
       }
       const rawReply = String(c.reply).trim();
-      const truncated = rawReply.length > MAX_CARD_REPLY_LEN;
+      truncated = rawReply.length > MAX_CARD_REPLY_LEN;
       const clampedReply = truncated ? rawReply.slice(0, MAX_CARD_REPLY_LEN) : rawReply;
       const idx = this.cards.findIndex((x) => x.id === c.id);
       if (idx >= 0 && this.cards[idx].locked_axiom) {

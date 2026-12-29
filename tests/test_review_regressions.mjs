@@ -364,4 +364,16 @@ assert.equal(isClearNegative('Nie zapamiętuj'), true);
   assert.equal(decodeNerFacts(sInt, tokens, mockNerLogits(tokens.length, { 2: 4 })).interest, 'muzyką', 'Trailing "i" before stopword MUST NOT stick to interest!');
 }
 
-console.log('test_review_regressions PASSED (ALL P0/P1/P2 findings from claude-aim rev#1640/#1645/#1654 & codex verified!)');
+// rev#1659 hotfix: ALL applyServerlessLearnOp branches (add_alias, update_profile, set_style) must succeed without ReferenceError!
+{
+  const opStore = new HybridRsiStore();
+  opStore.cards = [{ id: 'K_IDENTITY', title: 'Iskra', reply: 'Iskra.', anchors: ['Kim jesteś?'], locked: true, locked_axiom: true }];
+  const rProf = await opStore.applyServerlessLearnOp({ type: 'update_profile', fields: { name: 'Ksawery', origin: 'Radom' } }, null);
+  assert.ok(rProf.ok && rProf.accepted && rProf.truncated === false && rProf.status.user_profile.name === 'Ksawery');
+  const rAlias = await opStore.applyServerlessLearnOp({ type: 'add_alias', alias: 'grzdyl', target: 'kawa' }, null);
+  assert.ok(rAlias.ok && rAlias.accepted && rAlias.truncated === false && rAlias.status.aliases.length === 1);
+  const rStyle = await opStore.applyServerlessLearnOp({ type: 'set_style', style_pref: 'concise' }, null);
+  assert.ok(rStyle.ok && rStyle.accepted && rStyle.truncated === false && rStyle.status.style_pref === 'concise');
+}
+
+console.log('test_review_regressions PASSED (ALL P0/P1/P2 findings from claude-aim rev#1640/#1645/#1654/#1659 & codex verified!)');
