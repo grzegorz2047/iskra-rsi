@@ -2,11 +2,11 @@
   "schema": "iskra-dict-v1",
   "source": "Iskra Curated Seed (PL)",
   "license": "CC0 / MIT (repo seed)",
-  "lemmas_count": 156,
-  "forms_count": 363,
+  "lemmas_count": 158,
+  "forms_count": 368,
   "shards": 27,
-  "total_bytes": 30162,
+  "total_bytes": 30539,
   "max_shard": "k.json",
-  "max_shard_bytes": 3077,
-  "built_at": "2026-12-29T20:00:21Z"
+  "max_shard_bytes": 3266,
+  "built_at": "2026-12-29T21:13:45Z"
 }

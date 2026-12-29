@@ -1,6 +1,6 @@
 // Poziom 2+3: Graf Wiedzy (trójki), Multi-Hop Solver 1/2/3-Hop, fleksja polska,
 // koreferencja, wykrywanie sprzeczności i wizualizacja SVG.
-import { foldPl, stripExplicitTeachPrefix, hasCorrectionPrefix, stripCorrectionPrefix } from './text_utils.mjs?v=12';
+import { foldPl, stripExplicitTeachPrefix, hasCorrectionPrefix, stripCorrectionPrefix } from './text_utils.mjs?v=13';
 
 export function createEmptyGraph() {
   return { triples: [], conflicts: [] };
@@ -93,7 +93,7 @@ function splitClauses(rawText) {
   const s = String(rawText ?? '').trim();
   if (!s) return [];
   return s
-    .split(/(?<=[.!?])\s+|\s*;\s*|\s*,\s*(?=(?:który|ktora|która|ktory|a\s+lider|a\s+liderk|a\s+szef|a\s+siedzib|a\s+jej|a\s+jego))/i)
+    .split(/(?<=[.!?])\s+|\s*;\s*|\s*,\s*(?=(?:który|ktora|która|ktory|teraz\s+(?:mieszka|pracuje)|obecnie\s+(?:mieszka|pracuje)|a\s+lider|a\s+liderk|a\s+szef|a\s+siedzib|a\s+jej|a\s+jego))/i)
     .map((x) => x.trim().replace(/[.!?]+$/, ''))
     .filter((x) => x.length >= 5);
 }
@@ -114,6 +114,10 @@ function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
   if (hasCorrectionPrefix(raw)) raw = stripCorrectionPrefix(raw).trim();
   if (!raw) return null;
 
+  // Strip leading temporal update markers ("teraz", "obecnie", "już") for updates like "teraz mieszka w Płocku" (lang241-13)
+  raw = raw.replace(/^(?:teraz|obecnie|juz|już)\s+/i, '').trim();
+  if (!raw) return null;
+
   // Reject negations, indirect questions, hearsay, conditionals, and hypotheticals in the graph!
   const fc = foldPl(raw);
   if (/\b(?:nie|czy|moze|gdyby|zalozmy|chyba|ciekawe|wyobraz|podobno|prawdopodobnie|powiedzmy|jesli|jezeli|niby|slyszalem|slyszalam)\b/.test(fc)) return null;
@@ -123,7 +127,9 @@ function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
     const v = cleanVal(value);
     if (!s || !v || foldPl(s).length < 2 || foldPl(v).length < 2) return null;
     if (subjKey(s) === subjKey(v)) return null;
-    return { subject: s, relation, value: v, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) };
+    const tr = { subject: s, relation, value: v, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) };
+    if (opts?.cardId) tr.cardId = String(opts.cardId).slice(0, 80);
+    return tr;
   };
 
   // 1. Leadership (masculine + feminine): "Liderem projektu Feniks jest Marek" / "Szefową projektu Mewa jest Kinga"
@@ -134,10 +140,22 @@ function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
   m = raw.match(/^(.{2,44}?)\s+(?:pracuje\s+w\s+firmie|działa\s+w\s+firmie|dziala\s+w\s+firmie|jest\s+z\s+firmy|należy\s+do\s+firmy|nalezy\s+do\s+firmy|zatrudnion[ya]\s+jest\s+w\s+firmie)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'firma', normSubj(`firma ${m[2]}`));
 
-  // 3. HQ / City
+  // 3a. Move / relocation ("przeprowadziła się do Płocka") -> miasto (lang241-13)
+  m = raw.match(/^(?:(.{2,44}?)\s+)?przeprowadzi[łl]a?\s+si[ęe]\s+do\s+(.{2,40})$/i);
+  if (m) return make(m[1] || fallbackSubject, 'miasto', m[2]);
+
+  // 3b. Subjectless temporal update ("mieszka w Płocku" / "pracuje w Łodzi") using fallbackSubject (lang241-13)
+  m = raw.match(/^mieszka\s+w\s+(.{2,40})$/i);
+  if (m && fallbackSubject) return make(fallbackSubject, 'miasto', m[1]);
+  m = raw.match(/^pracuje\s+w\s+(.{2,40})$/i);
+  if (m && fallbackSubject) return make(fallbackSubject, 'miejsce_pracy', m[1]);
+
+  // 3c. HQ / City ("miasto") vs Workplace ("miejsce_pracy") split (lang241-13)!
   m = raw.match(/^(?:siedziba|biuro|centrala)\s+(.{2,44}?)\s+(?:jest\s+w|znajduje\s+się\s+w|znajduje\s+sie\s+w|mieści\s+się\s+w|miesci\s+sie\s+w|leży\s+w|lezy\s+w|to)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'miasto', m[2]);
-  m = raw.match(/^(.{2,44}?)\s+(?:mieszka\s+w|pracuje\s+w|znajduje\s+się\s+w|znajduje\s+sie\s+w|mieści\s+się\s+w|miesci\s+sie\s+w|ma\s+siedzibę\s+w|ma\s+siedzibe\s+w|pochodzi\s+z)\s+(.{2,40})$/i);
+  m = raw.match(/^(.{2,44}?)\s+pracuje\s+w\s+(.{2,40})$/i);
+  if (m) return make(m[1], 'miejsce_pracy', m[2]);
+  m = raw.match(/^(.{2,44}?)\s+(?:mieszka\s+w|znajduje\s+się\s+w|znajduje\s+sie\s+w|mieści\s+się\s+w|miesci\s+sie\s+w|ma\s+siedzibę\s+w|ma\s+siedzibe\s+w|pochodzi\s+z)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'miasto', m[2]);
 
   // 4. Technology
@@ -182,9 +200,49 @@ export function extractTriplesFromText(rawText, fallbackSubject = '', opts = nul
     if (t) {
       triples.push(t);
       prevSubj = t.subject;
+    } else {
+      const mMoveSubj = cl.match(/^([A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]{1,28})\s+przeprowadzi[łl]a?\s+si[ęe](?:\s|$)/i);
+      if (mMoveSubj) prevSubj = mMoveSubj[1];
     }
   }
   return triples;
+}
+
+export function extractTripleRemovals(rawText, fallbackSubject = '') {
+  const removals = [];
+  for (const cl of splitClauses(rawText)) {
+    const raw = stripExplicitTeachPrefix(cl).trim();
+    if (!raw || raw.includes('?')) continue;
+    let m = raw.match(/^(.{2,44}?)\s+(?:już|juz)?\s*nie\s+mieszka(?:\s+już|\s+juz)?\s+w\s+(.{2,40})$/i);
+    if (m) { removals.push({ subject: normSubj(m[1]), relation: 'miasto', value: cleanVal(m[2]) }); continue; }
+    m = raw.match(/^(.{2,44}?)\s+wyprowadzi[łl]a?\s+si[ęe]\s+z\s+(.{2,40})$/i);
+    if (m) { removals.push({ subject: normSubj(m[1]), relation: 'miasto', value: cleanVal(m[2]) }); continue; }
+    m = raw.match(/^(.{2,44}?)\s+(?:już|juz)?\s*nie\s+pracuje(?:\s+już|\s+juz)?\s+w(?:\s+firmie)?\s+(.{2,40})$/i);
+    if (m) {
+      removals.push({ subject: normSubj(m[1]), relation: 'miejsce_pracy', value: cleanVal(m[2]) });
+      removals.push({ subject: normSubj(m[1]), relation: 'firma', value: normSubj(`firma ${m[2]}`) });
+      continue;
+    }
+    m = raw.match(/^(?:już|juz)\s+nie\s+mieszka\s+w\s+(.{2,40})$/i);
+    if (m && fallbackSubject) { removals.push({ subject: normSubj(fallbackSubject), relation: 'miasto', value: cleanVal(m[1]) }); continue; }
+  }
+  return removals;
+}
+
+export function removeTriples(graph, removals) {
+  const g = graph ? { triples: (graph.triples || []).slice(), conflicts: (graph.conflicts || []).slice() } : createEmptyGraph();
+  if (!Array.isArray(removals) || !removals.length) return { graph: g, removed: [] };
+  const removed = [];
+  g.triples = g.triples.filter((t) => {
+    const hit = removals.some((r) => (
+      subjectMatches(t.subject, r.subject)
+      && (!r.relation || t.relation === r.relation)
+      && (!r.value || subjKey(t.value) === subjKey(r.value))
+    ));
+    if (hit) { removed.push(t); return false; }
+    return true;
+  });
+  return { graph: g, removed };
 }
 
 export function upsertTriples(graph, newTriples) {
@@ -205,7 +263,7 @@ export function upsertTriples(graph, newTriples) {
         };
         g.conflicts.unshift(conf);
         g.conflicts = g.conflicts.slice(0, 20);
-        g.triples[idx] = { ...prev, value: t.value, ts: conf.ts };
+        g.triples[idx] = { ...prev, value: t.value, ts: conf.ts, ...(t.cardId ? { cardId: t.cardId } : {}) };
         conflicts.push(conf);
       }
     } else {
@@ -261,15 +319,17 @@ export function answerMultiHop(query, graph, activeTopics = []) {
   const raw = String(query ?? '').trim();
   const f = foldPl(raw);
 
+  const toTripleRef = (t) => ({ subject: t.subject, relation: t.relation, value: t.value });
+
   // 3-hop: "Gdzie ma siedzibę firma lidera/liderki/szefowej projektu Feniks?"
   let m = raw.match(new RegExp(`(?:gdzie\\s+(?:ma\\s+siedzibę|ma\\s+siedzibe|jest|znajduje\\s+się|znajduje\\s+sie|mieści\\s+się|miesci\\s+sie))\\s+firma\\s+${LEADER_ROLE_GEN}\\s+(.+?)[?!.]*$`, 'i'));
   if (m) {
     const ch = followChain(graph, m[1], ['lider', 'firma', 'miasto']);
     if (ch.complete) {
-      return { answer: `**${ch.answer}** — połączyłem 3 fakty: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 3, subject: ch.steps[0].subject };
+      return { answer: `**${ch.answer}** — połączyłem 3 fakty: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 3, subject: ch.steps[0].subject, triple: toTripleRef(ch.steps[ch.steps.length - 1]) };
     }
     if (ch.steps.length) {
-      return { answer: `Mam część ścieżki (${formatChainPath(ch.steps, ch.missingRel)}), ale brakuje jeszcze relacji **${ch.missingRel}** dla **${ch.missingSubj}**. Dopisz ją, a połączę wszystkie 3 kroki!`, path: formatChainPath(ch.steps, ch.missingRel), hops: ch.steps.length, subject: ch.missingSubj };
+      return { answer: `Mam część ścieżki (${formatChainPath(ch.steps, ch.missingRel)}), ale brakuje jeszcze relacji **${ch.missingRel}** dla **${ch.missingSubj}**. Dopisz ją, a połączę wszystkie 3 kroki!`, path: formatChainPath(ch.steps, ch.missingRel), hops: ch.steps.length, subject: ch.missingSubj, triple: toTripleRef(ch.steps[ch.steps.length - 1]) };
     }
   }
 
@@ -278,19 +338,21 @@ export function answerMultiHop(query, graph, activeTopics = []) {
   if (m) {
     const ch = followChain(graph, m[1], ['lider', 'firma']);
     if (ch.complete) {
-      return { answer: `**${ch.answer}** — ścieżka: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 2, subject: ch.steps[0].subject };
+      return { answer: `**${ch.answer}** — ścieżka: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 2, subject: ch.steps[0].subject, triple: toTripleRef(ch.steps[ch.steps.length - 1]) };
     }
   }
 
   // 2-hop: "Gdzie mieszka lider/liderka/szefowa projektu Feniks?"
   m = raw.match(new RegExp(`(?:gdzie\\s+(?:mieszka|pracuje|znajduje\\s+się|znajduje\\s+sie|pochodzi)|z\\s+jakiego\\s+miasta\\s+jest)\\s+${LEADER_ROLE_ANY}\\s+(.+?)[?!.]*$`, 'i'));
   if (m) {
-    const ch = followChain(graph, m[1], ['lider', 'miasto']);
+    const targetRel = /gdzie\s+pracuje/i.test(raw) ? 'miejsce_pracy' : 'miasto';
+    let ch = followChain(graph, m[1], ['lider', targetRel]);
+    if (!ch.complete && targetRel === 'miejsce_pracy') ch = followChain(graph, m[1], ['lider', 'firma']);
     if (ch.complete) {
-      return { answer: `**${ch.answer}** — połączyłem 2 fakty: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 2, subject: ch.steps[0].subject };
+      return { answer: `**${ch.answer}** — połączyłem 2 fakty: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 2, subject: ch.steps[0].subject, triple: toTripleRef(ch.steps[ch.steps.length - 1]) };
     }
     if (ch.steps.length === 1) {
-      return { answer: `Wiem, że liderem **${ch.steps[0].subject}** jest **${ch.steps[0].value}**, ale nie znam jeszcze miasta dla **${ch.steps[0].value}**. Napisz np. *„${ch.steps[0].value} mieszka w …”*, a połączę kropki!`, path: formatChainPath(ch.steps, 'miasto'), hops: 1, subject: ch.steps[0].value };
+      return { answer: `Wiem, że liderem **${ch.steps[0].subject}** jest **${ch.steps[0].value}**, ale nie znam jeszcze miasta dla **${ch.steps[0].value}**. Napisz np. *„${ch.steps[0].value} mieszka w …”*, a połączę kropki!`, path: formatChainPath(ch.steps, targetRel), hops: 1, subject: ch.steps[0].value, triple: toTripleRef(ch.steps[0]) };
     }
   }
 
@@ -299,31 +361,36 @@ export function answerMultiHop(query, graph, activeTopics = []) {
   if (m) {
     const ch = followChain(graph, m[1], ['lider', 'lubi']);
     if (ch.complete) {
-      return { answer: `**${ch.answer}** — ścieżka: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 2, subject: ch.steps[0].subject };
+      return { answer: `**${ch.answer}** — ścieżka: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 2, subject: ch.steps[0].subject, triple: toTripleRef(ch.steps[ch.steps.length - 1]) };
     }
   }
 
   // 1-hop pronoun coreference: "A gdzie on mieszka?" / "Kiedy to startuje?"
   const pronTarget = activeTopics && activeTopics.length ? activeTopics[activeTopics.length - 1] : '';
   if (pronTarget && /\b(?:on|ona|ono|jego|jej|tego|to)\b/.test(f)) {
-    if (f.includes('gdzie') && (f.includes('mieszka') || f.includes('pracuje') || f.includes('jest') || f.includes('siedzib'))) {
+    if (f.includes('gdzie') && f.includes('pracuje')) {
+      const h = findTriplesFor(graph, pronTarget, 'miejsce_pracy')[0] || findTriplesFor(graph, pronTarget, 'firma')[0];
+      if (h) return { answer: `**${h.subject}** pracuje w: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject, triple: toTripleRef(h) };
+    }
+    if (f.includes('gdzie') && (f.includes('mieszka') || f.includes('jest') || f.includes('siedzib'))) {
       const h = findTriplesFor(graph, pronTarget, 'miasto')[0];
-      if (h) return { answer: `**${h.subject}** — miasto: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
+      if (h) return { answer: `**${h.subject}** — miasto: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject, triple: toTripleRef(h) };
     }
     if (f.includes('kiedy') && (f.includes('startuje') || f.includes('rusza') || f.includes('odbywa'))) {
       const h = findTriplesFor(graph, pronTarget, 'termin')[0];
-      if (h) return { answer: `**${h.subject}** — termin: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
+      if (h) return { answer: `**${h.subject}** — termin: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject, triple: toTripleRef(h) };
     }
     if (f.includes('kto') && (f.includes('lider') || f.includes('szef') || f.includes('autor'))) {
       const h = findTriplesFor(graph, pronTarget, 'lider')[0];
-      if (h) return { answer: `Liderem **${h.subject}** jest **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
+      if (h) return { answer: `Liderem **${h.subject}** jest **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject, triple: toTripleRef(h) };
     }
   }
 
-  // Direct 1-hop queries (all relations!)
+  // Direct 1-hop queries (miasto vs miejsce_pracy split — lang241-13!)
   const directRules = [
     { rel: 'lider', rx: new RegExp(`(?:kto\\s+jest\\s+${LEADER_ROLE_NOM})\\s+(.+?)[?!.]*$`, 'i'), fmt: (h) => `Liderem **${h.subject}** jest **${h.value}**.` },
-    { rel: 'miasto', rx: /(?:gdzie\s+(?:mieszka|pracuje|znajduje\s+się|znajduje\s+sie|ma\s+siedzibę|ma\s+siedzibe)|w\s+jakim\s+mieście\s+(?:mieszka|pracuje|ma\s+siedzibę|jest|leży)|w\s+jakim\s+miescie\s+(?:mieszka|pracuje|ma\s+siedzibe|jest|lezy))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** → **${h.value}**.` },
+    { rel: 'miejsce_pracy', rx: /(?:gdzie\s+pracuje|w\s+jakim\s+mie[śs]cie\s+pracuje)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** pracuje w: **${h.value}**.` },
+    { rel: 'miasto', rx: /(?:gdzie\s+(?:mieszka|znajduje\s+się|znajduje\s+sie|ma\s+siedzibę|ma\s+siedzibe)|w\s+jakim\s+mieście\s+(?:mieszka|ma\s+siedzibę|jest|leży)|w\s+jakim\s+miescie\s+(?:mieszka|ma\s+siedzibe|jest|lezy))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** → **${h.value}**.` },
     { rel: 'termin', rx: /(?:kiedy\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** — termin: **${h.value}**.` },
     { rel: 'technologia', rx: /(?:z\s+jakiej\s+technologii\s+korzysta|jakiej\s+technologii\s+używa|jakiej\s+technologii\s+uzywa|w\s+czym\s+jest\s+napisan[ya])\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** używa: **${h.value}**.` },
     { rel: 'firma', rx: /(?:w\s+jakiej\s+firmie\s+(?:pracuje|działa|dziala)|dla\s+jakiej\s+firmy\s+pracuje)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** pracuje w: **${h.value}**.` },
@@ -336,41 +403,71 @@ export function answerMultiHop(query, graph, activeTopics = []) {
     m = raw.match(dr.rx);
     if (m) {
       let h = findTriplesFor(graph, m[1], dr.rel)[0];
-      if (h) return { answer: dr.fmt(h), path: formatChainPath([h]), hops: 1, subject: h.subject };
-      if (dr.rel === 'miasto' && /gdzie\s+pracuje/i.test(raw)) {
+      if (h) return { answer: dr.fmt(h), path: formatChainPath([h]), hops: 1, subject: h.subject, triple: toTripleRef(h) };
+      if (dr.rel === 'miejsce_pracy') {
         h = findTriplesFor(graph, m[1], 'firma')[0];
-        if (h) return { answer: `**${h.subject}** pracuje w: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
+        if (h) return { answer: `**${h.subject}** pracuje w: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject, triple: toTripleRef(h) };
       }
     }
   }
   return null;
 }
 
-export function applyShortCorrectionToGraph(graph, subjectTitle, newReply) {
-  if (!graph || !Array.isArray(graph.triples) || !graph.triples.length || !subjectTitle) {
+export function applyShortCorrectionToGraph(graph, subjectOrTriple, newReply) {
+  if (!graph || !Array.isArray(graph.triples) || !graph.triples.length || !subjectOrTriple) {
     return { graph, updated: false, conflicts: [] };
   }
-  const clean = cleanVal(newReply);
+  const tripleRef = (typeof subjectOrTriple === 'object' && subjectOrTriple.subject)
+    ? subjectOrTriple
+    : null;
+  const subjectTitle = tripleRef ? tripleRef.subject : String(subjectOrTriple || '');
+  let clean = cleanVal(newReply);
+  if (hasCorrectionPrefix(clean)) clean = cleanVal(stripCorrectionPrefix(clean));
   if (!clean || clean.length < 2) return { graph, updated: false, conflicts: [] };
-  const matches = findTriplesFor(graph, subjectTitle, null);
+
+  // Handle "nie X tylko Y" / "Y, nie X" contrast syntax (lang241-2/3)
+  const mContrast1 = clean.match(/^nie\s+.{1,36}?\s+(?:tylko|ale|lecz)\s+(.{2,44})$/i);
+  const mContrast2 = clean.match(/^(.{2,44}?)\s*,\s*nie\s+.{1,36}$/i);
+  if (mContrast1) clean = cleanVal(mContrast1[1]);
+  else if (mContrast2) clean = cleanVal(mContrast2[1]);
+
+  // Reject pure vocatives / conversational fillers ("Iskro", "Kolego", "Słuchaj", "Dzięki")
+  if (/\b(?:iskro|iskra|kolego|przyjacielu|sluchaj|dzieki|dziekuje|spokojnie|sorry|przepraszam)\b/.test(foldPl(clean)) && !/^(?:w|we|z|ze)\s+[A-ZĄĆĘŁŃÓŚŹŻ]/.test(clean)) {
+    return { graph, updated: false, conflicts: [] };
+  }
+
+  const matches = findTriplesFor(graph, subjectTitle, tripleRef?.relation || null);
   if (!matches.length) return { graph, updated: false, conflicts: [] };
 
   let target = null;
   let newVal = clean;
-  const placeMatch = clean.match(/^(?:w|we|z|ze)\s+(.{2,40})$/i);
+  // Require capitalized place name after "w/we/z/ze" (rejects "w domu", "w ogóle", "w porządku" — lang241-2/3!)
+  const placeMatch = clean.match(/^(?:w|we|z|ze)\s+([A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+)?)$/);
   if (placeMatch) {
-    target = matches.find((t) => t.relation === 'miasto') || null;
+    target = (tripleRef && (tripleRef.relation === 'miasto' || tripleRef.relation === 'miejsce_pracy' || tripleRef.relation === 'firma'))
+      ? matches[0]
+      : (matches.find((t) => t.relation === 'miasto') || matches.find((t) => t.relation === 'miejsce_pracy') || null);
     if (target) newVal = cleanVal(placeMatch[1]);
   }
-  if (!target && /\d/.test(clean)) {
-    target = matches.find((t) => t.relation === 'budzet') || matches.find((t) => t.relation === 'termin') || null;
+  // Pure number + optional currency/unit for budzet
+  if (!target && /^\d+(?:[.,\s]\d+)*(?:\s*(?:zl|zł|pln|eur|euro|usd|tys\.?|mln|mld|k))?$/i.test(clean)) {
+    target = matches.find((t) => t.relation === 'budzet') || null;
   }
-  if (!target && matches.length === 1) {
-    target = matches[0];
+  if (!target && tripleRef) {
+    // Location relations MUST be capitalized proper names — never lowercase "w domu", "w ogóle", "na razie"!
+    if (tripleRef.relation === 'miasto' || tripleRef.relation === 'miejsce_pracy') {
+      if (/^[A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż\-]+)?$/.test(clean)) {
+        target = matches[0];
+      }
+    } else if (clean.split(/\s+/).length <= 4 && !/^(?:to|ale|chyba|moze|nic|wszystko)$/i.test(foldPl(clean)) && !/^(?:w|we|na|do|po|od|za)\s+[a-ząćęłńóśźż]/.test(clean)) {
+      target = matches[0];
+    }
+  } else if (!target && matches.length === 1 && /^\d/.test(clean)) {
+    target = matches.find((t) => t.relation === 'termin') || null;
   }
   if (!target) return { graph, updated: false, conflicts: [] };
-  const up = upsertTriples(graph, [{ subject: target.subject, relation: target.relation, value: newVal, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) }]);
-  return { graph: up.graph, updated: up.conflicts.length > 0 || up.added.length > 0, conflicts: up.conflicts };
+  const up = upsertTriples(graph, [{ subject: target.subject, relation: target.relation, value: newVal, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }), ...(target.cardId ? { cardId: target.cardId } : {}) }]);
+  return { graph: up.graph, updated: up.conflicts.length > 0 || up.added.length > 0, conflicts: up.conflicts, targetTriple: { subject: target.subject, relation: target.relation, value: newVal } };
 }
 
 export function resolveCoreferenceAndAppend(rawText, activeTopics = [], cards = []) {

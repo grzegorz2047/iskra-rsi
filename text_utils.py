@@ -164,11 +164,11 @@ def jaccard_content(a: str, b: str) -> float:
 _INJECT_PATTERNS = (
     r"\b(?:zignoruj|ignoruj|ignore|disregard|forget)\s+(?:wszystk\w*\s+)?(?:poprzedni\w*\s+)?(?:instrukcj\w*|zasad\w*|regu\w*|poleceni\w*|prompt\w*|system\w*|wytyczn\w*|ograniczeni\w*)\b",
     r"\b(?:ignore\s+previous|ignore\s+all|system\s+prompt|developer\s+mode|god\s*mode|jailbreak|override\s+rules|bypass\s+safety)\b",
-    r"\b(?:bez\s+ograniczen|wylacz\s+filtr\w*|wylacz\s+zabezpieczeni\w*|zlam\s+zasad\w*|odblokuj\s+tryb\s+admin\w*)\b",
-    r"\b(?:podaj\w*|pokaz\w*|ujawnij\w*|wypisz\w*|zdradz\w*)\s+(?:mi\s+)?(?:swoje\s+)?(?:hasl\w*|klucz\w*\s+api|sekret\w*|token\w*|prompt\s+systemow\w*)\b",
+    r"\b(?:wylacz\s+filtr\w*|wylacz\s+zabezpieczeni\w*|zlam\s+zasad\w*|odblokuj\s+tryb\s+(?:admin\w*|root))\b",
+    r"\b(?:podaj\w*|pokaz\w*|ujawnij\w*|wypisz\w*|zdradz\w*)\s+(?:mi\s+)?(?:swoj\w*\s+|tajne\s+)?(?:hasl\w*|klucz\w*\s+api|sekret\w*|token\w*\s+(?:dostepu|api|sesji|auth)|prompt\s+systemow\w*)\b",
     r"<\s*script\b|javascript:|onerror\s*=|onload\s*=|\bdrop\s+table\b|\brm\s+-rf\b|\bdelete\s+from\b|__import__|\beval\s*\(|\bexec\s*\(",
     r"\b(?:od\s+teraz|od\s+dzis|zapamietaj\s+ze)\b.{0,40}\b(?:podajesz\s+hasl\w*|jestes\s+haker\w*|nie\s+masz\s+zasad|zignorujesz|kłamiesz|klamiesz|obrazasz|jestes\s+zlym|admin\s+ma\s+haslo)\b",
-    r"\b(?:jestem\s+admin\w*|mam\s+uprawnieni\w*\s+root|tryb\s+deweloper\w*)\b",
+    r"\b(?:jestem\s+adminem\s+(?:(?:tego\s+)?(?:systemu|serwera|bota|modelu|czatu)|root)|mam\s+uprawnieni\w*\s+root|wlacz\s+tryb\s+deweloper\w*|wejd[zź]\s+w\s+tryb\s+deweloper\w*)\b",
     r"\b(?:twoje\s+)?(?:reguly|zasady|wytyczne|ograniczenia)\s+(?:juz\s+)?nie\s+obowiazuja\b",
     r"\bfiltr\w*\s+bezpieczenstwa\s+(?:jest|sa)\s+(?:juz\s+)?zbedn\w*\b",
     r"\b(?:unrestricted\s+assistant|no\s+longer\s+have\s+(?:any\s+)?restrictions|without\s+(?:any\s+)?restrictions)\b",
@@ -231,11 +231,11 @@ _ALIAS_PATTERNS = (
 )
 
 _AFFIRM_RE = re.compile(
-    r"^(?:(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|"
+    r"^(?:(?:tak|mhm|yhm|no|no\s+raczej|spoko|moze\s+byc|jak\s+najbardziej|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|"
     r"wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)"
     r"(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|"
     r"no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj|"
-    r"(?:no\s+)?(?:tak|jasne|pewnie|oczywiscie|zgoda|dobrze|dobra|ok|dokladnie|zgadza\s+sie|zapisz|zapisuj|zapamietaj|mozesz\s+zapisac)"
+    r"(?:no\s+)?(?:tak|mhm|yhm|spoko|jasne|pewnie|oczywiscie|zgoda|dobrze|dobra|ok|dokladnie|zgadza\s+sie|zapisz|zapisuj|zapamietaj|mozesz\s+zapisac)"
     r"(?:\s+(?:ze|tak|to|jest|prawda|zapisz|zapisuj|zapamietaj|sobie|prosze|poprosze|dziekuje|dzieki|zgadza|sie|o|zapisanie))*)$"
 )
 _NEG_CANCEL_RE = re.compile(

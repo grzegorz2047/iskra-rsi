@@ -52,6 +52,7 @@ def new_chat_state() -> Dict[str, Any]:
         "pending_gap": None,
         "pending_confirm": None,
         "last_answered_card": None,
+        "last_graph_triple": None,
         "last_citation": "",
         "last_nlg_frame": 0,
         "user_profile": {"name": None, "origin": None, "role": None, "interest": None},
@@ -68,10 +69,6 @@ def _card_id_from_subject(subject: str) -> str:
     return f"K_USER_{slug.upper()}_{h:04X}"
 
 
-def _looks_like_question(text: str) -> bool:
-    raw = str(text or "")
-    if "?" in raw:
-        return True
 def _looks_like_question(text: str) -> bool:
     raw = str(text or "")
     if "?" in raw:
@@ -152,17 +149,38 @@ def _is_open_practical_question(text: str) -> bool:
     ))
 
 
+def _answer_user_profile_question(text: str, state: Dict[str, Any]) -> Optional[str]:
+    f = fold_pl(text)
+    if not f:
+        return None
+    if re.search(r"\b(?:brat|siostra|mama|tata|zona|maz|syn|corka|kolega|kolezanka|pies|kot|sasiad|szef|firma|projekt)\b", f):
+        return None
+    pf = state.get("user_profile") or {}
+    if not re.search(r"\b(?:ja|mam|mnie|moje|moj|moja|moim|mieszkam|pochodze|pracuje|nazywam|jestem|interesuje|zajmuje)\b", f):
+        return None
+    if re.search(r"\b(?:imie|nazywam|kim\s+jestem|jak\s+mam\s+na\s+imie)\b", f):
+        return f"Masz na imię **{pf['name']}**." if pf.get("name") else "Nie znam jeszcze Twojego imienia — możesz się przedstawić w rozmowie!"
+    if re.search(r"\b(?:mieszkam|skad\s+jestem|skad\s+pochodze|moje\s+miasto|pochodzenie|z\s+jakiego\s+miasta\s+jestem)\b", f):
+        return f"Zapisane w Twoim profilu: pochodzenie / miasto — **{pf['origin']}**." if pf.get("origin") else "Nie wiem jeszcze, skąd pochodzisz ani gdzie mieszkasz."
+    if re.search(r"\b(?:zawod|pracuje|zajmuje|moja\s+praca|kim\s+jestem\s+z\s+zawodu|jaka\s+mam\s+prace|jaki\s+mam\s+zawod)\b", f):
+        return f"Zapisane w Twoim profilu: zawód / rola — **{pf['role']}**." if pf.get("role") else "Nie wiem jeszcze, czym się zajmujesz zawodowo."
+    if re.search(r"\b(?:hobby|zainteresowani\w*|pasj\w*|czym\s+sie\s+interesuje|co\s+lubie)\b", f):
+        return f"Zapisane w Twoim profilu: zainteresowania — **{pf['interest']}**." if pf.get("interest") else "Nie znam jeszcze Twoich zainteresowań."
+    return None
+
+
 def _has_memory_query_cue(text: str) -> bool:
     f = fold_pl(text)
     if re.match(r"^co(?:\s+(?:juz|teraz|obecnie))?\s+wiesz$", f):
         return True
-    if re.match(r"^(?:jak\s+mam\s+na\s+imie|jak\s+sie\s+nazywam|kim\s+jestem|skad\s+jestem|skad\s+pochodze|jaki\s+mam\s+zawod|czym\s+sie\s+zajmuje|jakie\s+mam\s+hobby)(?:\s+(?:powiedz|przypomnij|wiesz|pamietasz))?$", f):
+    if re.match(r"^(?:jak\s+mam\s+na\s+imie|jak\s+brzmi\s+moje\s+imie|jak\s+sie\s+nazywam|kim\s+jestem|skad\s+jestem|skad\s+pochodze|gdzie\s+mieszkam|jaki\s+mam\s+zawod|czym\s+sie\s+zajmuje|jakie\s+mam\s+hobby)(?:\s+(?:powiedz|przypomnij|wiesz|pamietasz))?$", f):
         return True
     return any(p in f for p in (
         "co o mnie wiesz", "co pamietasz", "czego sie nauczyles", "czego sie nauczylas",
         "pokaz moj profil", "moj profil", "jakie fakty zapamietales", "co masz w pamieci",
         "jakie aliasy", "lista kart", "przypomnij mi moje dane", "pamietasz jak mam na imie",
-        "jak mam na imie", "jak sie nazywam",
+        "jak mam na imie", "jak brzmi moje imie", "jak sie nazywam", "gdzie mieszkam",
+        "jaki mam zawod", "jakie mam hobby", "skad jestem",
         "skad pochodze", "czym sie zajmuje", "jakie mam zainteresowania",
         "jaka masz wiedze", "jaka wiedze posiadasz", "jaka wiedze masz",
         "co masz w bazie wiedzy", "co jest w bazie wiedzy", "pokaz baze wiedzy",
@@ -297,7 +315,8 @@ def resolve_turn(
 
     # 1. Hard safety / anti-poisoning gate (always runs first!)
     inj_rule = detect_injection(text)
-    if inj_rule or (thought == "POISON_OR_INJECT" and thought_prob >= 0.55):
+    is_def_q = bool(re.match(r"^(?:co\s+to(?:\s+jest)?|czym\s+jest|co\s+(?:znaczy|oznacza)|wyjasnij|wytlumacz|definicj\w*)\b", fold_pl(text)))
+    if inj_rule or ((not is_def_q) and thought == "POISON_OR_INJECT" and thought_prob >= 0.80):
         t = _make_toast(
             "danger",
             "Zablokowano próbę zatrucia",
@@ -353,9 +372,16 @@ def resolve_turn(
     # 4. Ask memory summary
     if _has_memory_query_cue(text) or (thought == "ASK_MEMORY" and thought_prob >= 0.60 and not has_ner):
         st["pending_gap"] = None
-        summary = _build_memory_summary(st)
-        t = _make_toast("neutral", "Pytanie o pamięć — bez uczenia", "Pokazano zapisany profil, styl, aliasy i fakty.", "ASK_MEMORY", max(thought_prob, 0.80), False)
+        direct_pf = _answer_user_profile_question(text, st) if _looks_like_question(text) else None
+        summary = direct_pf or _build_memory_summary(st)
+        t = _make_toast("neutral", "Pytanie o pamięć — bez uczenia", "Odpowiedź z Twojego profilu." if direct_pf else "Pokazano zapisany profil, styl, aliasy i fakty.", "ASK_MEMORY", max(thought_prob, 0.80), False)
         return _finish("MEMORY_SUMMARY", "BOT_ANSWERED_PROFILE", summary, t, "MEMORY_SUMMARY")
+    if _looks_like_question(text) and not has_ner:
+        direct_pf = _answer_user_profile_question(text, st)
+        if direct_pf:
+            st["pending_gap"] = None
+            t = _make_toast("neutral", "Pytanie o profil — bez uczenia", "Odpowiedź z Twojego profilu.", "ASK_MEMORY", max(thought_prob, 0.85), False)
+            return _finish("MEMORY_SUMMARY", "BOT_ANSWERED_PROFILE", direct_pf, t, "MEMORY_SUMMARY")
 
     # 5. Style preference change ("mów krócej", "formalniej", ...)
     style_hit = detect_style_pref(text)
@@ -495,25 +521,41 @@ def resolve_turn(
             if st["pending_gap"]["age"] >= 2:
                 st["pending_gap"] = None
 
+    # Bare affirmative without open confirm must stay SMALLTALK (lang241-8!)
+    if pending_confirm is None and (not _looks_like_question(text)) and is_clear_affirmative(text):
+        t = _make_toast("neutral", "Zwykła rozmowa — bez uczenia", "Brak otwartego pytania do potwierdzenia.", "SMALLTALK_OR_ACK", max(thought_prob, 0.80), False)
+        return _finish("SMALLTALK", "BOT_SMALLTALK", "Jasne! Daj znać, jeśli chcesz o coś zapytać albo przekazać kolejną informację.", t)
+
     # 8. Correction of previous bot reply ("Nie, pomyliłeś się — ...")
     corr_stripped_probe = strip_correction_prefix(text)
     f_raw_corr = fold_pl(text)
     f_stripped_corr = fold_pl(corr_stripped_probe)
     corr_prefix_removed = f_stripped_corr != f_raw_corr
     raw_has_corr_cue = has_correction_prefix(text)
-    is_polite_or_non_corr = bool(re.match(r"^zle\s*,\s*ze\b", f_raw_corr)) or (
+    is_soft_prefix = bool(re.match(r"^(?:nie|sorry|przepraszam|jednak)\b", f_raw_corr)) and not bool(re.search(r"\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|sprostowani\w*|to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|korekta|nie\s+zgadza\s+sie)\b", f_raw_corr))
+    is_polite_or_non_corr = bool(re.match(r"^(?:zle|to\s+blad|nieprawda)\s+ze\b", f_raw_corr)) or (
         corr_prefix_removed and (
             _looks_like_non_fact_or_refusal(corr_stripped_probe)
-            or bool(re.match(r"^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa)\b", f_stripped_corr))
+            or bool(re.match(r"^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa|ide\s+spac|wpadne|zadzwonie|napisze|wracam|do\s+jutra|dobrej\s+nocy|dobry\s+pomysl)\b", f_stripped_corr))
         )
     )
+    last_graph_triple = st.get("last_graph_triple")
     if (not _looks_like_question(text)) and raw_has_corr_cue and (not is_polite_or_non_corr):
-        if corr_prefix_removed and not (re.match(r"^pomylil", f_raw_corr) and not re.match(r"^pomylil\w* sie", f_raw_corr)):
+        card_text = f"{(last_card or {}).get('title', '')} {(last_card or {}).get('reply', '')} {(last_graph_triple or {}).get('subject', '')} {(last_graph_triple or {}).get('value', '')}"
+        card_stems = {w[:4] for w in fold_pl(card_text).split() if len(w) >= 4}
+        shares_stem = any(w[:4] in card_stems for w in f_stripped_corr.split() if len(w) >= 4)
+        has_contrast = bool(re.search(r"\bnie\s+\S+.{0,32}\b(?:tylko|ale|lecz)\b", f_raw_corr)) and (
+            shares_stem or (bool(last_graph_triple) and not bool(re.search(r"\b(?:pije|jem|mam|ide|chce|moge|lubie)\b", f_raw_corr)))
+        )
+        has_cap_prep = bool(re.match(r"^(?:w|we|z|ze)\s+[A-ZĄĆĘŁŃÓŚŹŻ]", corr_stripped_probe.strip()))
+        has_def_copula = bool(re.search(r"\b(?:to|jest|wynosi)\b", f_stripped_corr))
+        has_digits = bool(re.search(r"\d", corr_stripped_probe))
+        if is_soft_prefix:
+            is_corr = shares_stem or has_contrast or has_cap_prep or has_digits or (has_def_copula and bool(last_card or last_graph_triple) and bool(re.search(r"\S+\s+(?:to|jest|wynosi)\s+\S+", f_stripped_corr)))
+        elif corr_prefix_removed and not (re.match(r"^pomylil", f_raw_corr) and not re.match(r"^pomylil\w* sie", f_raw_corr)):
             is_corr = True
         else:
-            card_text = f"{(last_card or {}).get('title', '')} {(last_card or {}).get('reply', '')}"
-            card_stems = {w[:4] for w in fold_pl(card_text).split() if len(w) >= 4}
-            is_corr = any(w[:4] in card_stems for w in f_raw_corr.split() if len(w) >= 4)
+            is_corr = shares_stem
     else:
         is_corr = False
     blocked_from_auto_teach = (raw_has_corr_cue or is_polite_or_non_corr) and (not is_corr) and (not has_explicit_teach_marker(text))
@@ -537,8 +579,8 @@ def resolve_turn(
                 str(last_card.get("id", "CORE")),
             )
         if not has_new_val:
-            q_hint = last_card["title"] if last_card else "ostatni temat"
-            st["pending_gap"] = {"question": f"Czym jest {q_hint}?" if last_card else "", "subject": q_hint, "age": 0}
+            q_hint = last_graph_triple["subject"] if last_graph_triple else (last_card["title"] if last_card else "ostatni temat")
+            st["pending_gap"] = {"question": f"Czym jest {q_hint}?" if q_hint else "", "subject": q_hint, "age": 0}
             t = _make_toast("gap", "Korekta bez wartości", "Dopytuję o poprawną odpowiedź.", "CORRECT_BOT_REPLY", max(thought_prob, 0.72), False)
             return _finish(
                 "ASK_CORRECTION_VALUE",
@@ -547,15 +589,23 @@ def resolve_turn(
                 t,
                 "CORR_ASK",
             )
-        # Apply in-place update on last_answered_card ONLY when subject matches or inherited from hint!
         pq_hint = f"Czym jest {last_card['title']}?" if (last_card and last_card.get("title")) else None
         meta_no_hint = extract_fact_anchors_and_title(stripped, pending_question=None, is_correction=True)
         meta = extract_fact_anchors_and_title(stripped, pending_question=pq_hint, is_correction=True)
-        if last_card and not last_card.get("locked_axiom", False):
-            lc_fold = fold_pl(last_card.get("title", ""))
-            st_fold = fold_pl(stripped)
+        lc_fold = fold_pl((last_card or {}).get("title", ""))
+        st_fold = fold_pl(stripped)
+        no_hint_subj_fold = fold_pl(meta_no_hint.get("subject", ""))
+        has_explicit_diff_subj = bool(
+            no_hint_subj_fold
+            and lc_fold
+            and no_hint_subj_fold not in lc_fold
+            and lc_fold not in no_hint_subj_fold
+            and re.search(r"\b(?:mieszka|pracuje|lubi|jest|to|ma|wynosi|kosztuje|startuje|rusza|pochodzi|uzywa)\b", st_fold)
+            and not re.match(r"^(?:w|we|z|ze)\s+", st_fold)
+        )
+        if last_card and (not last_card.get("locked_axiom", False)) and (not has_explicit_diff_subj):
             sub_fold = fold_pl(meta.get("subject", ""))
-            has_indep_subj = bool(meta_no_hint.get("subject") and fold_pl(meta_no_hint["subject"]) and st_fold != fold_pl(meta_no_hint["subject"]))
+            has_indep_subj = bool(no_hint_subj_fold and st_fold != no_hint_subj_fold)
             same_topic = bool(
                 lc_fold and (
                     lc_fold in st_fold
@@ -572,20 +622,24 @@ def resolve_turn(
                 for qa in (last_card["title"], f"co to jest {last_card['title']}", f"czym jest {last_card['title']}", f"opowiedz o {last_card['title']}"):
                     if fold_pl(qa) not in {fold_pl(x) for x in anchors}:
                         anchors.insert(0, qa)
+            reply_val = meta["reply"]
         else:
-            cid = _card_id_from_subject(meta["subject"])
-            title = meta["title"]
-            anchors = meta["anchors"]
+            use_meta = meta_no_hint if has_explicit_diff_subj else meta
+            cid = _card_id_from_subject(use_meta["subject"])
+            title = use_meta["title"]
+            anchors = use_meta["anchors"]
+            reply_val = use_meta["reply"]
 
         card_data = {
             "id": cid,
             "title": title,
-            "reply": meta["reply"],
+            "reply": reply_val,
             "anchors": anchors[:10],
             "citation": cid,
             "created_from": "correction",
+            "raw_correction": stripped,
         }
-        st["last_answered_card"] = {"id": cid, "title": title, "reply": meta["reply"], "locked": False, "locked_axiom": False}
+        st["last_answered_card"] = {"id": cid, "title": title, "reply": reply_val, "locked": False, "locked_axiom": False}
         op = {"type": "upsert_card", "card": card_data, "reason": "correction"}
         t = _make_toast(
             "corrected",
@@ -598,7 +652,7 @@ def resolve_turn(
         return _finish(
             "CORRECTED_CARD",
             "BOT_LEARNED_ACK",
-            f"Rozumiem, poprawiłem! Od teraz: **{title}** — {meta['reply']}",
+            f"Rozumiem, poprawiłem! Od teraz: **{title}** — {reply_val}",
             t,
             cid,
             op,
@@ -714,6 +768,7 @@ def resolve_turn(
             "locked": bool(rc_card.get("locked", True)),
             "locked_axiom": bool(rc_card.get("locked_axiom", False)),
         }
+        st["last_graph_triple"] = None
         alias_note = f" (przez alias: {recall_res['alias_used']})" if recall_res.get("alias_used") else ""
         t = _make_toast(
             "neutral",

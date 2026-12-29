@@ -1,6 +1,6 @@
 // Bit-exact ES port of ner_model.py (Iskra-NER: chat_ner.onnx, O/NAME/ORIGIN/ROLE/INTEREST).
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { foldPl, fnv1a32 } from './text_utils.mjs?v=12';
+import { foldPl, fnv1a32 } from './text_utils.mjs?v=13';
 
 export const NER_LABELS = ['O', 'NAME', 'ORIGIN', 'ROLE', 'INTEREST'];
 export const NER_DIM = 192;
@@ -196,9 +196,14 @@ export function decodeNerFacts(rawText, tokens, logitsData) {
     return out;
   }
   const nCls = NER_LABELS.length;
+  let prevClauseHadSelfName = false;
   for (const idxs of splitClausesTokens(tokens)) {
     const cw = idxs.map((i) => tokens[i].folded);
+    const cwRawLow = idxs.map((i) => String(tokens[i].raw || '').toLowerCase());
     const cset = new Set(cw);
+    const thisClauseHasSelfName = (cset.has('jestem') || cset.has('nazywam') || (cset.has('imie') && (cset.has('mam') || cset.has('moje')))) && ![...cset].some((w) => THIRD_PARTY_CUES.has(w));
+    const curPrevSelfName = prevClauseHadSelfName;
+    prevClauseHadSelfName = thisClauseHasSelfName;
     if ([...cset].some((w) => THIRD_PARTY_CUES.has(w))) continue;
     const isNegClause = cw.includes('nie') && !cw.includes('tylko');
     const hasAnyProfileCue = (
@@ -206,6 +211,12 @@ export function decodeNerFacts(rawText, tokens, logitsData) {
       || [...cset].some((w) => ORIGIN_VERBS.has(w) || ROLE_CUES.has(w) || INTEREST_CUES.has(w))
     );
     if (isNegClause && hasAnyProfileCue) continue;
+    // Distinguish 1st-person Polish verbs (ę/am/em) from 3rd-person (pracuje/interesuje/pasjonuje/lubi/uwielbia/mieszka) (lang241-5)!
+    const hasFirstPersonVerb = (v) => cwRawLow.some((rw, idx2) => (
+      cw[idx2] === v && (rw.endsWith('ę') || rw.endsWith('am') || rw.endsWith('em'))
+    )) || (cw.includes('ja') && cset.has(v));
+    const hasFirstPersonRole = cset.has('jestem') || (cset.has('zawodu') && cset.has('jestem')) || (cset.has('jako') && hasFirstPersonVerb('pracuje'));
+    const hasFirstPersonInterest = cset.has('hobby') || ['lubie', 'uwielbiam', 'kocham', 'interesuje', 'pasjonuje'].some((v) => hasFirstPersonVerb(v));
 
     const preds = new Array(idxs.length).fill('O');
     for (let pos = 0; pos < idxs.length; pos++) {
@@ -240,8 +251,16 @@ export function decodeNerFacts(rawText, tokens, logitsData) {
       const prevWords = cw.slice(Math.max(0, pos - 3), pos);
 
       if (lbl === 'NAME') {
-        const hasNameCue = prevWords.some((w) => ['jestem', 'imie', 'mi', 'tylko', 'zwia', 'wolaja'].includes(w))
-          || (prevWords.includes('sie') && cset.has('nazywam'));
+        // Guard against 3rd-party "ma na imię", negated "nie ... imię", and bare "tylko" (lang241-5)!
+        const hasMyImie = prevWords.includes('imie') && (cset.has('mam') || cset.has('moje'));
+        const hasNegImie = cw.includes('nie') && cset.has('imie');
+        const hasTylkoSelf = prevWords.includes('tylko') && (cset.has('jestem') || cset.has('nazywam') || hasMyImie || curPrevSelfName);
+        const hasNameCue = !hasNegImie && (
+          prevWords.some((w) => ['jestem', 'mi', 'zwia', 'wolaja'].includes(w))
+          || hasMyImie
+          || hasTylkoSelf
+          || (prevWords.includes('sie') && cset.has('nazywam'))
+        );
         if (!hasNameCue) continue;
         if (ADJ_SUFFIXES.some((sx) => fw.endsWith(sx)) && fw.length >= 6) continue;
         const parts = [tok.raw];
@@ -268,11 +287,11 @@ export function decodeNerFacts(rawText, tokens, logitsData) {
         }
         out.origin = parts.join(' ');
       } else if (lbl === 'ROLE') {
-        if (![...cset].some((w) => ROLE_CUES.has(w))) continue;
+        if (!hasFirstPersonRole) continue;
         if (ADJ_SUFFIXES.some((sx) => fw.endsWith(sx)) && fw.length >= 6) continue;
         out.role = tok.raw;
       } else if (lbl === 'INTEREST') {
-        if (![...cset].some((w) => INTEREST_CUES.has(w))) continue;
+        if (!hasFirstPersonInterest) continue;
         const parts = [tok.raw];
         // Join multi-word or coordinated interest ("astronomią i jazdą konną")
         let scan = pos + 1;

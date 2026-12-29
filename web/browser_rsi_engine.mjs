@@ -3,11 +3,11 @@
 // użytkownika + recall_sig (app-6), obsługę błędów localStorage i scalanie kart przeglądarki (app-5),
 // pełny snapshot (karty, aliasy, profil, styl, graf, LoRA, DGM) dla każdej mutacji (app-3, rsi-6)
 // oraz twardą ochronę aksjomatów (rsi-4).
-import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=12';
+import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=13';
 import { extractRetrieverFeatures } from './retriever.mjs';
-import { createEmptyGraph, extractTriplesFromText, upsertTriples, subjectMatches } from './knowledge_graph.mjs?v=12';
-import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=12';
-import { MathHeadAdapter, validateFormulaObject, validateMathAdapterData } from './math_runtime.mjs?v=12';
+import { createEmptyGraph, extractTriplesFromText, upsertTriples, removeTriples, subjectMatches } from './knowledge_graph.mjs?v=13';
+import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=13';
+import { MathHeadAdapter, validateFormulaObject, validateMathAdapterData } from './math_runtime.mjs?v=13';
 
 const LS_KEY = 'iskra_rsi_state_v2';
 const LS_CORRUPT_KEY = 'iskra_rsi_state_v2_corrupt_backup';
@@ -63,7 +63,9 @@ export function validateGraphObject(g, strict = false) {
       if (strict) throw new Error('Uszkodzony wpis trójki w grafie wiedzy.');
       continue;
     }
-    cleanTriples.push({ subject: t.subject.slice(0, 80), relation: t.relation.slice(0, 32), value: t.value.slice(0, 120), ts: String(t.ts || '').slice(0, 24) });
+    const tr = { subject: t.subject.slice(0, 80), relation: t.relation.slice(0, 32), value: t.value.slice(0, 120), ts: String(t.ts || '').slice(0, 24) };
+    if (typeof t.cardId === 'string' && t.cardId.trim()) tr.cardId = t.cardId.trim().slice(0, 80);
+    cleanTriples.push(tr);
   }
   const cleanConflicts = [];
   for (const cf of g.conflicts) {
@@ -570,12 +572,43 @@ export class HybridRsiStore {
       if (idx >= 0 && this.cards[idx].locked_axiom) {
         return { ok: false, accepted: false, reason: 'Chroniony aksjomat rdzenia nie podlega nadpisaniu.' };
       }
+      // Append distinct attributes on existing same-subject card during spontaneous_teach/confirmed_tier2 (lang241-4)!
+      let finalReply = clampedReply;
+      let mergedAnchors = (c.anchors || (idx >= 0 ? this.cards[idx].anchors : []) || []).slice(0, 12);
+      if (idx >= 0 && (op.reason === 'spontaneous_teach' || op.reason === 'confirmed_tier2')) {
+        const oldR = String(this.cards[idx].reply || '').trim();
+        const oldF = foldPl(oldR);
+        const newF = foldPl(clampedReply);
+        const sameSingleVal = (
+          (/\bma\s+\d+\s+lat\b/.test(oldF) && /\bma\s+\d+\s+lat\b/.test(newF))
+          || (/\bmieszka\s+w\b/.test(oldF) && /\bmieszka\s+w\b/.test(newF))
+          || (/\bpracuje\s+w\b/.test(oldF) && /\bpracuje\s+w\b/.test(newF))
+          || (/\bpracuje\s+jako\b/.test(oldF) && /\bpracuje\s+jako\b/.test(newF))
+          || (/\bkosztuje\s+\d/.test(oldF) && /\bkosztuje\s+\d/.test(newF))
+          || (/\bwynosi\s+\d/.test(oldF) && /\bwynosi\s+\d/.test(newF))
+        );
+        if (oldR && newF && !oldF.includes(newF) && !sameSingleVal) {
+          const merged = `${oldR.replace(/[.!?]+$/, '')}. Dodatkowo: ${clampedReply}`;
+          finalReply = merged.length > MAX_CARD_REPLY_LEN ? merged.slice(0, MAX_CARD_REPLY_LEN) : merged;
+          // Union old and new anchors (deduplicated by foldPl, capped at 12) so earlier question anchors survive!
+          const seenA = new Set();
+          const unionA = [];
+          for (const a of [...(this.cards[idx].anchors || []), ...(c.anchors || [])]) {
+            const fa = foldPl(a);
+            if (!fa || seenA.has(fa)) continue;
+            seenA.add(fa);
+            unionA.push(a);
+            if (unionA.length >= 12) break;
+          }
+          mergedAnchors = unionA;
+        }
+      }
       const updated = idx >= 0
         ? {
           ...this.cards[idx],
           title: c.title || this.cards[idx].title,
-          reply: clampedReply,
-          anchors: (c.anchors || this.cards[idx].anchors || []).slice(0, 12),
+          reply: finalReply,
+          anchors: mergedAnchors,
           locked: false,
           user_edited: true,
           revision: Number(this.cards[idx].revision || 1) + 1,
@@ -590,7 +623,7 @@ export class HybridRsiStore {
           user_edited: true,
           revision: 1,
           anchors: (c.anchors || [c.title]).slice(0, 12),
-          reply: clampedReply,
+          reply: finalReply,
           created_from: c.created_from || 'implicit',
         };
       if (!cardChecksOutAgainstAxioms(updated, this.cards)) {
@@ -770,16 +803,63 @@ export class HybridRsiStore {
     return { ok: true, version: this.version, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
   }
 
+  pruneGraphForCard(card) {
+    if (!card) return 0;
+    const cardId = card.id;
+    const replyForTriples = String(card.reply || '').replace(/\bDodatkowo:\s*/gi, `${card.title} `);
+    const extracted = extractTriplesFromText(replyForTriples, card.title, { allowGenericOpis: true });
+    const prevTriples = this.graph?.triples || [];
+    const removedSet = [];
+    const keptTriples = prevTriples.filter((t) => {
+      const byId = Boolean(cardId && t.cardId && t.cardId === cardId);
+      const byMatch = extracted.some((e) => subjectMatches(t.subject, e.subject) && t.relation === e.relation && foldPl(t.value) === foldPl(e.value));
+      if (byId || byMatch) { removedSet.push(t); return false; }
+      return true;
+    });
+    const keptConflicts = (this.graph?.conflicts || []).filter((cf) => (
+      !removedSet.some((rt) => subjectMatches(rt.subject, cf.subject) && rt.relation === cf.relation)
+      && !subjectMatches(cf.subject || '', card.title || '')
+    ));
+    this.graph = { triples: keptTriples, conflicts: keptConflicts };
+    return removedSet.length;
+  }
+
   deleteCardServerless(cardId, recallModel) {
     const c = this.cards.find((x) => x.id === cardId);
     if (!c || c.locked_axiom || (c.locked && !c.user_edited)) return { ok: false, reason: 'Nie można usunąć karty bazowej.' };
     this.cards = this.cards.filter((x) => x.id !== cardId);
+    // Cascade-clean graph triples & conflicts belonging to the deleted card (app-m1)!
+    const removedCount = this.pruneGraphForCard(c);
     this.version += 1;
-    this.history.push({ version: this.version, kind: 'delete', summary: `Usunięto kartę: ${c.title}`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
+    this.history.push({ version: this.version, kind: 'delete', summary: `Usunięto kartę: ${c.title}${removedCount ? ` (i ${removedCount} relacji grafu)` : ''}`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
     this._pushSnap(this.version);
-    recallModel.updateIndex({ cards: this.cards });
+    if (recallModel && typeof recallModel.updateIndex === 'function') recallModel.updateIndex({ cards: this.cards });
     this._saveLocal();
-    return { ok: true, version: this.version, status: this.getStatus() };
+    return { ok: true, version: this.version, removedTriples: removedCount, status: this.getStatus() };
+  }
+
+  deleteTripleServerless(index) {
+    const triples = this.graph?.triples || [];
+    if (!Number.isInteger(index) || index < 0 || index >= triples.length) return { ok: false, reason: 'Nieprawidłowy indeks trójki.' };
+    const [removed] = triples.splice(index, 1);
+    const conflicts = (this.graph?.conflicts || []).filter((cf) => !(subjectMatches(cf.subject, removed.subject) && cf.relation === removed.relation));
+    this.graph = { triples, conflicts };
+    this.version += 1;
+    this.history.push({ version: this.version, kind: 'delete_triple', summary: `Usunięto relację grafu: ${removed.subject} → ${removed.relation}`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
+    this._pushSnap(this.version);
+    this._saveLocal();
+    return { ok: true, version: this.version, removed, status: this.getStatus() };
+  }
+
+  commitGraphRemovalsServerless(removals) {
+    const res = removeTriples(this.graph, removals);
+    if (!res.removed.length) return { ok: true, changed: false, removed: [], status: this.getStatus() };
+    this.graph = res.graph;
+    this.version += 1;
+    this.history.push({ version: this.version, kind: 'remove_graph', summary: `Usunięto z grafu: ${res.removed[0].subject} → ${res.removed[0].value}`, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) });
+    this._pushSnap(this.version);
+    const saved = this._saveLocal();
+    return { ok: true, changed: true, version: this.version, removed: res.removed, save_ok: saved.ok, save_error: saved.error || null, status: this.getStatus() };
   }
 
   deleteAliasServerless(aliasWord) {

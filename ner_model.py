@@ -384,9 +384,14 @@ def decode_ner_facts(raw_text: str, tokens: List[Dict[str, Any]], logits: np.nda
         return out
 
     clauses = _split_clauses_tokens(tokens)
+    prev_clause_self_name = False
     for idxs in clauses:
         cw = [tokens[i]["folded"] for i in idxs]
+        cw_raw_low = [str(tokens[i]["raw"] or "").lower() for i in idxs]
         cset = set(cw)
+        this_clause_self_name = ("jestem" in cset or "nazywam" in cset or ("imie" in cset and ("mam" in cset or "moje" in cset))) and not bool(cset & _THIRD_PARTY_CUES)
+        cur_prev_self_name = prev_clause_self_name
+        prev_clause_self_name = this_clause_self_name
         # Skip third-party clauses ("moja zona Anna", "moj pies Burek")
         if cset & _THIRD_PARTY_CUES:
             continue
@@ -398,6 +403,12 @@ def decode_ner_facts(raw_text: str, tokens: List[Dict[str, Any]], logits: np.nda
         )
         if is_neg_clause and has_any_profile_cue:
             continue
+
+        def _has_1p(v: str) -> bool:
+            return any(cw[idx2] == v and (rw.endswith("ę") or rw.endswith("am") or rw.endswith("em")) for idx2, rw in enumerate(cw_raw_low)) or ("ja" in cset and v in cset)
+
+        has_1p_role = ("jestem" in cset) or ("zawodu" in cset and "jestem" in cset) or ("jako" in cset and _has_1p("pracuje"))
+        has_1p_interest = ("hobby" in cset) or any(_has_1p(v) for v in ("lubie", "uwielbiam", "kocham", "interesuje", "pasjonuje"))
 
         preds = ["O"] * len(idxs)
         for pos, ti in enumerate(idxs):
@@ -428,8 +439,13 @@ def decode_ner_facts(raw_text: str, tokens: List[Dict[str, Any]], logits: np.nda
             fw = tok["folded"]
             prev_words = cw[max(0, pos - 3):pos]
             if lbl == "NAME":
-                has_name_cue = (
-                    any(w in prev_words for w in ("jestem", "imie", "mi", "tylko", "zwia", "wolaja"))
+                has_my_imie = ("imie" in prev_words) and ("mam" in cset or "moje" in cset)
+                has_neg_imie = ("nie" in cw) and ("imie" in cset)
+                has_tylko_self = ("tylko" in prev_words) and ("jestem" in cset or "nazywam" in cset or has_my_imie or cur_prev_self_name)
+                has_name_cue = (not has_neg_imie) and (
+                    any(w in prev_words for w in ("jestem", "mi", "zwia", "wolaja"))
+                    or has_my_imie
+                    or has_tylko_self
                     or ("sie" in prev_words and "nazywam" in cset)
                 )
                 if not has_name_cue or (any(fw.endswith(sx) for sx in _ADJ_SUFFIXES) and len(fw) >= 6):
@@ -454,10 +470,10 @@ def decode_ner_facts(raw_text: str, tokens: List[Dict[str, Any]], logits: np.nda
                         pos += 1
                 out["origin"] = " ".join(parts)
             elif lbl == "ROLE":
-                if (cset & _ROLE_CUES) and not (any(fw.endswith(sx) for sx in _ADJ_SUFFIXES) and len(fw) >= 6):
+                if has_1p_role and not (any(fw.endswith(sx) for sx in _ADJ_SUFFIXES) and len(fw) >= 6):
                     out["role"] = tok["raw"]
             elif lbl == "INTEREST":
-                if not (cset & _INTEREST_CUES):
+                if not has_1p_interest:
                     pos += 1
                     continue
                 parts = [tok["raw"]]

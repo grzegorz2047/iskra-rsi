@@ -1,17 +1,17 @@
-// Hybrid Math Runtime for Iskra Chat-RSI v2.6:
+// Hybrid Math Runtime for Iskra Chat-RSI v2.8:
 // 1. Safe deterministic recursive-descent math parser & evaluator (zero eval/Function).
-// 2. Polish verbal & symbolic math detector (blocks dates, IPs, versions, 3-Hop, injection).
-// 3. Learned RSI formulas, rates & unit converters (forward & reverse unit conversion).
+// 2. Polish verbal & symbolic math detector (blocks dates, ranges, phones, IPs, codes, 3-Hop, injection).
+// 3. Learned RSI formulas, rates & unit converters (forward & inverse linear + unit conversion).
 // 4. Research-mode ONNX client for Iskra-MathNet (chat_math.onnx) + MathHeadAdapter
-//    with 16-case anti-regression sanity probe gate.
-import { foldPl, detectInjection } from './text_utils.mjs?v=12';
+//    with normalized SGD, 16-case sanity probe gate & 180-pair wide non-regression guard.
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=13';
 
 export const MATH_INPUT_DIM = 43;
 export const MATH_HIDDEN2 = 96;
 export const MATH_OUTPUT_DIM = 42;
 const MAX_EXPR_LEN = 160;
 const MAX_TOKENS = 64;
-const MAX_DEPTH = 12;
+const MAX_DEPTH = 16;
 const MAX_EXP = 1000;
 
 const OP_TO_IDX = { '+': 0, '-': 1, '*': 2 };
@@ -57,8 +57,48 @@ const PL_DIACRITIC_MAP = {
   Ą: 'a', Ć: 'c', Ę: 'e', Ł: 'l', Ń: 'n', Ó: 'o', Ś: 's', Ź: 'z', Ż: 'z',
 };
 
+// Deterministic 180-pair wide non-regression guard (60 per op) for MathHeadAdapter (net-1).
+function buildWideGuardPairs() {
+  const pairs = [];
+  let s = 20261229 >>> 0;
+  const nextInt = (max) => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s % max;
+  };
+  const ops = ['+', '-', '*'];
+  for (const op of ops) {
+    const seen = new Set();
+    let tries = 0;
+    while (seen.size < 60 && tries < 2000) {
+      tries++;
+      const a = nextInt(100);
+      const b = nextInt(100);
+      const key = `${a}${op}${b}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const exact = op === '+' ? a + b : (op === '-' ? a - b : a * b);
+      pairs.push([a, op, b, exact]);
+    }
+  }
+  return pairs;
+}
+
+export const WIDE_GUARD_PAIRS = buildWideGuardPairs();
+
+function isUnsafeInt(v) {
+  return Number.isInteger(v) && Math.abs(v) > Number.MAX_SAFE_INTEGER;
+}
+
+function collapseSpacedThousands(s) {
+  return String(s ?? '').replace(/(?<!\d)(\d{1,3}(?: \d{3})+)(?!\d)/g, (m) => m.replaceAll(' ', ''));
+}
+
 function foldPlKeepMath(text) {
-  let s = String(text ?? '').normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\ufeff\u00ad]+/g, '');
+  // Convert Unicode superscripts BEFORE NFKC (kalk-9: NFKC turns '3²' into '32'!)
+  const pre = String(text ?? '')
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3');
+  let s = pre.normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\ufeff\u00ad]+/g, '');
   let out = '';
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
@@ -76,12 +116,17 @@ function parsePlNumToken(raw) {
 // ---------------------------------------------------------------------------
 // 1. Safe recursive-descent math parser & evaluator (zero eval / Function)
 // ---------------------------------------------------------------------------
-function tokenizeMath(rawExpr) {
-  const expr = String(rawExpr ?? '')
+function tokenizeMath(rawExpr, opts = null) {
+  const allowColonDiv = opts?.allowColonDiv !== false;
+  let expr = String(rawExpr ?? '')
     .trim()
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3')
     .replace(/[−–—]/g, '-')
     .replace(/[×·⋅]/g, '*')
-    .replace(/[÷:]/g, '/')
+    .replace(/÷/g, '/');
+  if (allowColonDiv) expr = expr.replace(/:/g, '/');
+  expr = collapseSpacedThousands(expr)
     .replace(/\*\*/g, '^')
     .replace(/√\s*\(/g, 'sqrt(')
     .replace(/√\s*([0-9]+(?:[.,][0-9]+)?)/g, 'sqrt($1)')
@@ -149,38 +194,24 @@ function detectSimpleBinaryOp(tokens) {
   return { a: t0.v, op: t1.v, b: t2.v };
 }
 
-export function evaluateMathExpr(rawExpr) {
-  const tk = tokenizeMath(rawExpr);
+export function evaluateMathExpr(rawExpr, opts = null) {
+  const tk = tokenizeMath(rawExpr, opts);
   if (!tk.ok) return { ok: false, error: tk.error };
   const tokens = tk.tokens;
   const steps = [];
   let pos = 0;
+  let approximate = tokens.some((t) => t.t === 'num' && t.raw !== 'pi' && !t.raw.includes('.') && !Number.isSafeInteger(t.v));
 
   const peek = () => tokens[pos] || null;
   const next = () => tokens[pos++] || null;
 
-  // Handle standalone "P% z X" at top level or inside parentheses
+  // Depth increments ONLY on explicit nesting: '(', function call, unary +/-, and '^' (kalk-6).
   function parseExpr(depth) {
     if (depth > MAX_DEPTH) throw new Error('Zbyt głębokie zagnieżdżenie nawiasów.');
-    // Check leading percent-of pattern: num % 'z' expr
-    if (
-      tokens[pos]?.t === 'num'
-      && tokens[pos + 1]?.t === 'sym' && tokens[pos + 1].v === '%'
-      && tokens[pos + 2]?.t === 'of'
-    ) {
-      const pVal = next().v;
-      next(); // %
-      next(); // z
-      const base = parseExpr(depth + 1);
-      const res = (pVal / 100) * base;
-      steps.push(`${formatPlNumber(pVal)}% × ${formatPlNumber(base)} = ${formatPlNumber(res)}`);
-      return res;
-    }
-
-    let left = parseTerm(depth + 1);
+    let left = parseTerm(depth);
     while (peek()?.t === 'sym' && (peek().v === '+' || peek().v === '-')) {
       const op = next().v;
-      // Check "X + P%" / "X - P%"
+      // Check "X + P%" / "X - P%" (excluding "X + P% z Y", handled inside parsePrimary!)
       if (
         tokens[pos]?.t === 'num'
         && tokens[pos + 1]?.t === 'sym' && tokens[pos + 1].v === '%'
@@ -190,13 +221,15 @@ export function evaluateMathExpr(rawExpr) {
         next(); // %
         const delta = left * (pct / 100);
         const res = op === '+' ? left + delta : left - delta;
+        if (isUnsafeInt(left) || isUnsafeInt(res)) approximate = true;
         steps.push(`${formatPlNumber(pct)}% z ${formatPlNumber(left)} = ${formatPlNumber(delta)} → ${formatPlNumber(res)}`);
         left = res;
         continue;
       }
-      const right = parseTerm(depth + 1);
+      const right = parseTerm(depth);
       const prev = left;
       left = op === '+' ? left + right : left - right;
+      if (isUnsafeInt(prev) || isUnsafeInt(right) || isUnsafeInt(left)) approximate = true;
       steps.push(`${formatPlNumber(prev)} ${op} ${formatPlNumber(right)} = ${formatPlNumber(left)}`);
     }
     return left;
@@ -204,15 +237,16 @@ export function evaluateMathExpr(rawExpr) {
 
   function parseTerm(depth) {
     if (depth > MAX_DEPTH) throw new Error('Zbyt głębokie zagnieżdżenie.');
-    let left = parseUnary(depth + 1);
+    let left = parseUnary(depth);
     while (peek()?.t === 'sym' && (peek().v === '*' || peek().v === '/')) {
       const op = next().v;
-      const right = parseUnary(depth + 1);
+      const right = parseUnary(depth);
       if (op === '/' && Math.abs(right) < 1e-300) {
         throw new Error('Nie można dzielić przez zero.');
       }
       const prev = left;
       left = op === '*' ? left * right : left / right;
+      if (isUnsafeInt(prev) || isUnsafeInt(right) || isUnsafeInt(left)) approximate = true;
       steps.push(`${formatPlNumber(prev)} ${op === '*' ? '×' : '÷'} ${formatPlNumber(right)} = ${formatPlNumber(left)}`);
     }
     return left;
@@ -229,12 +263,12 @@ export function evaluateMathExpr(rawExpr) {
       next();
       return -parseUnary(depth + 1);
     }
-    return parsePower(depth + 1);
+    return parsePower(depth);
   }
 
   function parsePower(depth) {
     if (depth > MAX_DEPTH) throw new Error('Zbyt głębokie zagnieżdżenie.');
-    let base = parsePrimary(depth + 1);
+    let base = parsePrimary(depth);
     if (peek()?.t === 'sym' && peek().v === '^') {
       next();
       const exp = parseUnary(depth + 1); // right-associative, allows 2^-3
@@ -242,6 +276,7 @@ export function evaluateMathExpr(rawExpr) {
       if (base < 0 && !Number.isInteger(exp)) throw new Error('Pierwiastek parzysty z liczby ujemnej nie jest liczbą rzeczywistą.');
       const res = Math.pow(base, exp);
       if (!Number.isFinite(res)) throw new Error('Wynik wykroczył poza zakres liczb skończonych.');
+      if (isUnsafeInt(base) || isUnsafeInt(res)) approximate = true;
       steps.push(`${formatPlNumber(base)}^${formatPlNumber(exp)} = ${formatPlNumber(res)}`);
       base = res;
     }
@@ -255,7 +290,17 @@ export function evaluateMathExpr(rawExpr) {
     if (cur.t === 'num') {
       next();
       let val = cur.v;
-      if (peek()?.t === 'sym' && peek().v === '%' && tokens[pos + 1]?.t !== 'of') {
+      // Handle "P% z <factor>" at primary precedence so "10% z 200+50" === 70 (kalk-8)!
+      if (peek()?.t === 'sym' && peek().v === '%') {
+        if (tokens[pos + 1]?.t === 'of') {
+          next(); // %
+          next(); // z
+          const base = parsePower(depth + 1);
+          const res = (val / 100) * base;
+          if (isUnsafeInt(base) || isUnsafeInt(res)) approximate = true;
+          steps.push(`${formatPlNumber(val)}% × ${formatPlNumber(base)} = ${formatPlNumber(res)}`);
+          return res;
+        }
         next();
         val = val / 100;
         steps.push(`${formatPlNumber(cur.v)}% = ${formatPlNumber(val)}`);
@@ -304,6 +349,7 @@ export function evaluateMathExpr(rawExpr) {
     if (!Number.isFinite(value)) {
       return { ok: false, error: 'Wynik nie jest liczbą skończoną.' };
     }
+    if (isUnsafeInt(value)) approximate = true;
     const cleanVal = (value === 0 || Object.is(value, -0))
       ? 0
       : (Number.isSafeInteger(value) ? value : Number(value.toPrecision(15)));
@@ -311,7 +357,8 @@ export function evaluateMathExpr(rawExpr) {
       ok: true,
       expr: tk.normalized,
       value: cleanVal,
-      formatted: formatPlNumber(cleanVal),
+      approximate,
+      formatted: `${approximate ? '≈ ' : ''}${formatPlNumber(cleanVal)}`,
       steps: steps.slice(0, 6),
       binaryOp: detectSimpleBinaryOp(tokens),
     };
@@ -419,18 +466,23 @@ function convertPolishNumberWords(folded) {
 }
 
 export function normalizePolishMathText(rawText) {
-  let s = foldPlKeepMath(String(rawText ?? ''));
-  // Strip leading conversational question wrappers
-  s = s.replace(/^(?:ej|hej|iskra|iskro|prosze|powiedz|powiedz mi|oblicz|policz|wylicz|sprawdz|ile(?:\s+to)?(?:\s+(?:jest|wynosi|bedzie|rowna\s+sie))?|jaki\s+(?:jest|bedzie)\s+wynik(?:\s+dzialania)?|wynik(?:\s+dzialania)?|co\s+da|co\s+wyjdzie(?:\s+z)?)\s+/i, '');
-  s = s.replace(/^(?:to|jest|wynosi|bedzie|rowna\s+sie)\s+/i, '');
-  s = s.replace(/[?!.]+$/g, '').trim();
+  let s = collapseSpacedThousands(foldPlKeepMath(String(rawText ?? '')));
+  // Strip leading conversational question wrappers repeatedly (kalk-11)
+  const leadRx = /^(?:(?:ej|hej|iskra|iskro|prosze|powiedz(?:\s+mi)?|oblicz|policz|wylicz|sprawdz|ile(?:\s+to)?(?:\s+(?:jest|wynosi|bedzie|rowna\s+sie))?|jaki\s+(?:jest|bedzie)\s+wynik(?:\s+dzialania)?|wynik(?:\s+dzialania)?|co\s+da|co\s+wyjdzie(?:\s+z)?|to|jest|wynosi|bedzie|rowna\s+sie)[,:\s]+)/i;
+  for (let pass = 0; pass < 4; pass++) {
+    const nextS = s.replace(leadRx, '');
+    if (nextS === s) break;
+    s = nextS;
+  }
+  s = s.replace(/[?!.=]+$/g, '').trim();
 
   // Convert verbal number words before operator replacements
   s = convertPolishNumberWords(s);
 
   // Polish operators & functions
-  s = s.replace(/\bpierwiastek(?:\s+kwadratowy)?\s+z\s+([^\s)]+(?:\s*[\^]\s*\d+)?)/g, 'sqrt($1)');
-  s = s.replace(/\bwartosc\s+bezwzgledna\s+z\s+([^\s)]+)/g, 'abs($1)');
+  s = s.replace(/\bpolow[ay]\s+z\s+/g, '0.5 * ');
+  s = s.replace(/\bpierwiastek(?:\s+kwadratowy)?\s+z\s+(\([^)]+\)|[^\s)]+(?:\s*[\^]\s*\d+)?)/g, 'sqrt($1)');
+  s = s.replace(/\bwartosc\s+bezwzgledna\s+z\s+(\([^)]+\)|[^\s)]+)/g, 'abs($1)');
   s = s.replace(/\bdo\s+kwadratu\b/g, '^ 2');
   s = s.replace(/\bdo\s+szescianu\b/g, '^ 3');
   s = s.replace(/\bdo\s+potegi\s+/g, '^ ');
@@ -440,8 +492,8 @@ export function normalizePolishMathText(rawText) {
   s = s.replace(/\bdodac\b|\bplus\b/g, '+');
   s = s.replace(/\bodjac\b|\bminus\b/g, '-');
   s = s.replace(/\brazy\b|\bmnozone\s+przez\b/g, '*');
-  s = s.replace(/\bprocent(?:\s+z)?\b/g, '% z');
-  s = s.replace(/\s*%\s*z\s*/g, '% z ');
+  s = s.replace(/\bprocent(?:\s+ze|\s+z)?\b/g, '% z');
+  s = s.replace(/\s*%\s*ze?\s+/g, '% z ');
   s = s.replace(/[×·⋅]/g, '*').replace(/[÷]/g, '/').replace(/[−–—]/g, '-');
   s = s.replace(/(\d),(\d)/g, '$1.$2');
   // Replace standalone Polish "x" multiplication between numbers
@@ -463,33 +515,51 @@ export function detectMathToolCall(rawText) {
   if (/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(raw)) return null;
   if (/\bv\d+\.\d+\b/i.test(raw)) return null;
 
-  const hasMathCueWord = /\b(?:policz|oblicz|wylicz|ile\s+to|dodac|odjac|razy|podziel|podzielic|pierwiastek|procent|kwadratu|szescianu|potegi)\b/.test(f);
-  const hasMathOpSym = /[+\-*/^%×÷√]|\b(?:sqrt|abs|round|floor|ceil)\s*\(/i.test(raw);
+  const hasMathCueWord = /\b(?:policz|oblicz|wylicz|ile\s+to|dodac|plus|odjac|minus|razy|pomnoz|polow[aye]|podziel|podzielic|pierwiastek|procent|kwadratu|szescianu|potegi)\b/.test(f);
+  const hasMathOpSym = /[+\-*/^%×÷√²³−–—:]|\b(?:sqrt|abs|round|floor|ceil)\s*\(/i.test(raw);
   if (!hasMathCueWord && !hasMathOpSym) return null;
-
-  // Reject dates inside sentences like "12-05-2026"
-  if (/\b\d{1,2}-\d{1,2}-\d{4}\b/.test(raw) && !hasMathCueWord) return null;
 
   // Slash command shortcut: /calc 2+2
   const slash = raw.match(/^(?:\/(?:calc|licz|mat)|kalkulator\s*:)\s*(.{1,160})$/i);
+  const isExplicitOrCued = Boolean(slash || hasMathCueWord);
+
+  // Strict bare-input guards when user did NOT give a math cue word or slash command (kalk-1).
+  if (!isExplicitOrCued) {
+    if (/:/.test(raw)) return null; // never parse times like "21:30" or "ratio 16:9" without cue
+    if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(raw) || /\b\d{1,2}-\d{1,2}-\d{4}\b/.test(raw)) return null;
+    if (/^[+-]?\d+(?:[.,]\d+)?%?$/.test(raw)) return null; // bare number or "15%"
+    if (/^\d+(?:-\d+){2,}$/.test(raw) || /^\d+(?:\/\d+){2,}$/.test(raw)) return null; // phones, dates
+    if (/^0\d-\d{3}$/.test(raw)) return null; // Polish postal codes "00-950"
+    if (/^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/.test(raw)) return null; // year ranges "1939-1945"
+    if (/^(?:24\/7|50\/50)$/.test(raw)) return null;
+    const unspacedRange = raw.match(/^(\d+)-(\d+)$/);
+    if (unspacedRange && Number(unspacedRange[1]) < Number(unspacedRange[2])) return null; // "7-22", "10-15"
+    if (/[+\-*/^]$|^[*/^]/.test(raw)) return null; // trailing/leading binary op
+    // Reject alphanumeric model/code tokens like "MiG-29", "Su-27", "COVID-19"
+    if (/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]\s*-\s*\d|\d\s*-\s*[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]/.test(raw)) return null;
+  }
+
   const candidate = slash ? slash[1].trim() : normalizePolishMathText(raw);
   if (!candidate) return null;
 
   // Reject sentences with leftover unrelated natural-language words ("Mam 2 koty i 3 psy")
   const checkClean = candidate
     .replace(/\b(?:sqrt|abs|round|floor|ceil|pi|z|of)\b/g, '')
-    .replace(/[0-9.+\-*/^()%×÷√\s]/g, '');
+    .replace(/[0-9.+\-*/^()%×÷√²³:\s]/g, '');
   if (checkClean.length > 0) return null;
 
+  // Reject bare trailing/leading binary operators in candidate
+  if (!slash && (/[+\-*/^]$/.test(candidate.trim()) || /^[*/^]/.test(candidate.trim()))) return null;
+
   // Require at least one operator/function/percent or explicit slash command
-  if (!slash && !/[+\-*/^%()]|\b(?:sqrt|abs|round|floor|ceil)\b/.test(candidate)) return null;
+  if (!slash && !/[+\-*/^%():]|\b(?:sqrt|abs|round|floor|ceil)\b/.test(candidate)) return null;
   // Require at least one digit (or pi)
   if (!/\d|\bpi\b/.test(candidate)) return null;
 
   return {
     tool: 'calculator',
     trigger: slash ? 'explicit' : 'auto',
-    args: { expr: candidate },
+    args: { expr: candidate, allowColonDiv: isExplicitOrCued },
   };
 }
 
@@ -536,26 +606,80 @@ export function validateFormulaObject(f, strict = false) {
   };
 }
 
+const KNOWN_UNITS = new Set([
+  'zł', 'euro', 'usd', 'gbp', 'chf', 'korona',
+  'km', 'mil', 'm', 'cm', 'mm', 'cal', 'stopa', 'jard',
+  'kg', 'g', 'mg', 'tona', 'funt', 'uncja',
+  'litr', 'ml', 'galon',
+  'm2', 'ha', 'akr',
+  'godzin', 'min', 'sek', 'dni', 'tydzień', 'miesięcy',
+  'karton', 'butelka', 'paczka', 'szt',
+]);
+
+const FINANCE_OR_MATH_WORDS = /\b(?:brutto|netto|cena|koszt|podatek|vat|rabat|marza|prowizja|zysk|kwota|stawka|wynagrodzenie|pensja|temperatura|fahrenheit|celsjusz|kelwin|kelvin|pole|obwod|objetosc|srednia|predkosc|dystans|wynik|suma|roznica|wzor|rata)\b/;
+
 function normUnitWord(w) {
   const f = foldPl(w).replace(/[.,;!?]+$/g, '').trim();
   if (f === 'zl' || f === 'zlotych' || f === 'zlote' || f === 'zlotego' || f === 'pln') return 'zł';
   if (f === 'eur' || f === 'euro') return 'euro';
   if (f === 'usd' || f === 'dolar' || f === 'dolary' || f === 'dolarow' || f === 'dolara') return 'usd';
+  if (f === 'gbp' || f === 'funt brytyjski' || f === 'szterling') return 'gbp';
+  if (f === 'chf' || f === 'frank' || f === 'franki' || f === 'frankow') return 'chf';
+  if (f === 'czk' || f === 'korona' || f === 'koron' || f === 'korony' || f === 'korone') return 'korona';
   if (f === 'km' || f === 'kilometr' || f === 'kilometry' || f === 'kilometrow' || f === 'kilometra') return 'km';
+  if (f === 'm' || f === 'metr' || f === 'metry' || f === 'metrow' || f === 'metra') return 'm';
   if (f === 'mil' || f === 'mila' || f === 'mile' || f === 'mili') return 'mil';
   if (f === 'cm' || f === 'centymetr' || f === 'centymetry' || f === 'centymetrow' || f === 'centymetra') return 'cm';
+  if (f === 'mm' || f === 'milimetr' || f === 'milimetry' || f === 'milimetrow') return 'mm';
   if (f === 'cal' || f === 'cale' || f === 'cali' || f === 'cala') return 'cal';
+  if (f === 'stopa' || f === 'stopy' || f === 'stop' || f === 'ft') return 'stopa';
+  if (f === 'jard' || f === 'jardy' || f === 'jardow' || f === 'yd') return 'jard';
   if (f === 'kg' || f === 'kilogram' || f === 'kilogramy' || f === 'kilogramow') return 'kg';
+  if (f === 'g' || f === 'gram' || f === 'gramy' || f === 'gramow') return 'g';
+  if (f === 'mg' || f === 'miligram' || f === 'miligramy' || f === 'miligramow') return 'mg';
+  if (f === 't' || f === 'tona' || f === 'tony' || f === 'ton' || f === 'tone') return 'tona';
   if (f === 'funt' || f === 'funty' || f === 'funtow' || f === 'lb' || f === 'lbs') return 'funt';
+  if (f === 'uncja' || f === 'uncje' || f === 'uncji' || f === 'oz') return 'uncja';
+  if (f === 'l' || f === 'litr' || f === 'litry' || f === 'litrow' || f === 'litra') return 'litr';
+  if (f === 'ml' || f === 'mililitr' || f === 'mililitry' || f === 'mililitrow') return 'ml';
+  if (f === 'galon' || f === 'galony' || f === 'galonow') return 'galon';
+  if (f === 'ha' || f === 'hektar' || f === 'hektary' || f === 'hektarow') return 'ha';
+  if (f === 'akr' || f === 'akry' || f === 'akrow') return 'akr';
   if (f === 'godz' || f === 'godzin' || f === 'godzina' || f === 'godzine' || f === 'godziny' || f === 'h') return 'godzin';
+  if (f === 'min' || f === 'minut' || f === 'minuta' || f === 'minuty') return 'min';
+  if (f === 'sek' || f === 'sekund' || f === 'sekunda' || f === 'sekundy' || f === 's') return 'sek';
   if (f === 'dni' || f === 'dzien' || f === 'dnia') return 'dni';
+  if (f === 'tydzien' || f === 'tygodnie' || f === 'tygodni' || f === 'tyg') return 'tydzień';
   if (f === 'mies' || f === 'miesiac' || f === 'miesiace' || f === 'miesiecy') return 'miesięcy';
+  if (f === 'karton' || f === 'kartony' || f === 'kartonow' || f === 'kartonie') return 'karton';
+  if (f === 'butelka' || f === 'butelki' || f === 'butelek' || f === 'butelce') return 'butelka';
+  if (f === 'paczka' || f === 'paczki' || f === 'paczek' || f === 'paczce') return 'paczka';
+  if (f === 'szt' || f === 'sztuk' || f === 'sztuka' || f === 'sztuki') return 'szt';
   return f;
+}
+
+function unitMatchesQuery(queryUnit, targetUnit) {
+  if (!queryUnit || !targetUnit) return false;
+  if (queryUnit === targetUnit) return true;
+  const qf = foldPl(queryUnit);
+  const tf = foldPl(targetUnit);
+  if (qf === tf) return true;
+  if (qf.length >= 3 && tf.length >= 3) {
+    const qStem = qf.slice(0, Math.min(4, qf.length));
+    const tStem = tf.slice(0, Math.min(4, tf.length));
+    if (qf.startsWith(tStem) || tf.startsWith(qStem)) return true;
+  }
+  return false;
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function stripFormulaTeachPrefix(raw) {
   return String(raw ?? '')
     .trim()
+    .replace(/^(?:nie|nieprawda|zle|źle|poprawka|korekta|popraw\s+wzor|popraw\s+wzór)[,:\s—-]+/i, '')
     .replace(/^(?:zapamietaj|zapamiętaj|pamietaj|pamiętaj|zapisz|zanotuj|ucz\s+sie|ucz\s+się)(?:\s+wzor|\s+wzór|\s+regule|\s+regułę)?(?:\s*,\s*|\s+)(?:ze|że)?\s*/i, '')
     .replace(/[.!]+$/, '')
     .trim();
@@ -564,8 +688,9 @@ function stripFormulaTeachPrefix(raw) {
 export function extractMathFormula(rawText) {
   const raw = String(rawText ?? '').trim();
   if (!raw || raw.includes('?') || detectInjection(raw)) return null;
+  const hadTeachPrefix = hasExplicitTeachMarker(raw);
   const cleaned = stripFormulaTeachPrefix(raw);
-  const f = foldPlKeepMath(cleaned).replace(/[.,;:!?]+$/g, '').trim();
+  const f = collapseSpacedThousands(foldPlKeepMath(cleaned)).replace(/[.,;:!?]+$/g, '').trim();
   if (!f || /\b(?:gdyby|moze|chyba|podobno|zalozmy|ciekawe|jesli|jezeli|prawdopodobnie|nie)\b/.test(f)) return null;
 
   // 1) Rate: "Moja stawka godzinowa to 120 zł" / "Stawka dzienna to 900 zł"
@@ -579,7 +704,7 @@ export function extractMathFormula(rawText) {
       return validateFormulaObject({
         id: makeFormulaId('rate', period),
         kind: 'rate',
-        outName: `stawka ${period.replace('a', 'a')}`,
+        outName: `stawka ${period}`,
         inName,
         factor,
         offset: 0,
@@ -589,13 +714,17 @@ export function extractMathFormula(rawText) {
     }
   }
 
-  // 2) Unit conversion: "1 mila to 1,609 km", "1 euro to 4,30 zł"
+  // 2) Unit conversion: "1 mila to 1,609 km", "1 euro to 4,30 zł" (real units only — kalk-2!)
   const mUnit = f.match(/^1\s+([a-z]{1,14})\s+(?:to|jest|wynosi|=|rowna\s+sie)\s*([0-9]+(?:[.,][0-9]+)?)\s*([a-z]{1,14})$/);
   if (mUnit) {
     const inName = normUnitWord(mUnit[1]);
     const factor = parsePlNumToken(mUnit[2]);
     const outName = normUnitWord(mUnit[3]);
-    if (factor !== null && factor > 0 && inName !== outName) {
+    if (
+      factor !== null && factor > 0 && inName !== outName
+      && (KNOWN_UNITS.has(inName) || KNOWN_UNITS.has(outName))
+      && !/\b(?:osob|osoby|ludzi|graczy|miejsc|uczniow|studentow|sal|sali)\b/.test(`${mUnit[1]} ${mUnit[3]}`)
+    ) {
       return validateFormulaObject({
         id: makeFormulaId('unit', `${inName}_${outName}`),
         kind: 'unit',
@@ -610,11 +739,8 @@ export function extractMathFormula(rawText) {
   }
 
   // 3) Linear / percent / affine formula:
-  //    "Cena brutto to cena netto razy 1,23"
-  //    "Brutto to netto plus 23%"
-  //    "Fahrenheit to Celsjusz razy 1,8 plus 32"
-  //    "Cena po rabacie to cena minus 15%"
-  const mLin = f.match(/^(?:cena\s+|wartosc\s+|wzor\s+na\s+)?([a-z][a-z\s]{1,24}?)\s+(?:to|jest|=|liczy\s+sie\s+jako|wynosi)\s+(?:cena\s+|wartosc\s+|temperatura\s+)?([a-z]{2,18})\s*(?:(\*|razy|pomnozone\s+przez|\/|podzielone\s+przez)\s*([0-9]+(?:[.,][0-9]+)?))?(?:\s*(plus|\+|minus|-)\s*([0-9]+(?:[.,][0-9]+)?)(%)?)?$/);
+  //    Require spaces around symbol operators so "MiG-29", "Su-27", "COVID-19", "węgiel-14" NEVER match (kalk-2)!
+  const mLin = f.match(/^(?:cena\s+|wartosc\s+|wzor\s+na\s+)?([a-z][a-z\s]{1,24}?)\s+(?:to|jest|=|liczy\s+sie\s+jako|wynosi)\s+(?:cena\s+|wartosc\s+|temperatura\s+)?([a-z]{2,18}(?:\s+[a-z]{2,18})?)(?:\s+(\*|razy|pomnozone\s+przez|\/|podzielone\s+przez)\s+([0-9]+(?:[.,][0-9]+)?))?(?:\s+(plus|\+|minus|-)\s+([0-9]+(?:[.,][0-9]+)?)(%)?)?$/);
   if (mLin) {
     const outName = mLin[1].trim();
     const inName = mLin[2].trim();
@@ -626,6 +752,10 @@ export function extractMathFormula(rawText) {
 
     if (!mulRaw && !addRaw) return null;
     if (outName === 'iskra' || inName === 'iskra') return null;
+
+    // Restrict bare +/- formulas without teach marker, mul or % to finance/math vocabulary (kalk-2).
+    const isBareAddSub = !mulRaw && !isPct && !hadTeachPrefix;
+    if (isBareAddSub && !FINANCE_OR_MATH_WORDS.test(`${outName} ${inName}`)) return null;
 
     let factor = 1;
     let offset = 0;
@@ -670,12 +800,22 @@ export function extractMathFormula(rawText) {
 export function matchLearnedFormulaQuery(rawText, formulas = []) {
   if (!Array.isArray(formulas) || !formulas.length) return null;
   const raw = String(rawText ?? '').trim();
-  if (!raw || detectInjection(raw)) return null;
-  // Collapse Polish thousands spaces ("1 000" -> "1000", "2 500 000" -> "2500000") before counting!
-  const f = foldPlKeepMath(raw)
-    .replace(/(?<!\d)(\d{1,3}(?: \d{3})+)(?!\d)/g, (m) => m.replaceAll(' ', ''))
+  if (!raw || detectInjection(raw) || hasExplicitTeachMarker(raw)) return null;
+
+  // Normalize Unicode minus & "minus <digit>" BEFORE extracting numbers (kalk-13),
+  // and collapse Polish thousands spaces ("1 000" -> "1000") (kalk-7)!
+  const f = collapseSpacedThousands(
+    foldPlKeepMath(raw)
+      .replace(/[−–—]/g, '-')
+      .replace(/\bminus\s+(?=\d)/g, '-'),
+  )
     .replace(/[?!.]+$/g, '')
     .trim();
+
+  // Require an explicit question or calculation cue (kalk-4: prevents stealing declarative facts like "wynosi 6500 zł"!).
+  const hasQueryCue = raw.includes('?')
+    || /\b(?:ile|oblicz|policz|wylicz|przelicz|jaka|jaki|jakie|sprawdz|podaj|pokaz|zarobie|zarobek|wyplata|kosztuje|dla|przy)\b/.test(f);
+  if (!hasQueryCue) return null;
 
   // Extract all independent numbers in query; refuse to guess when > 1 number!
   const allNums = Array.from(f.matchAll(/-?[0-9]+(?:[.,][0-9]+)?/g));
@@ -693,8 +833,8 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
     message: `W pytaniu podałeś kilka liczb — dla wzoru **${fm.label}** podaj proszę jedną wartość lub zapisz pełne działanie wprost (np. \`2 * 8 * 120\`), żebym nie zgadywał.`,
   });
 
-  // Check rate queries: "ile zarobie za 6 godzin" / "zarobie za 3 dni"
-  if (/\b(?:zarobie|zarobek|wyplata|kosztuje\s+praca|za\s+[0-9])/.test(f)) {
+  // Check rate queries: "ile zarobie za 6 godzin" (kalk-4: dropped bare "za [0-9]")
+  if (/\b(?:zarobie|zarobek|wyplata|kosztuje\s+praca|stawk\w*)\b/.test(f)) {
     for (const fm of formulas) {
       if (fm.kind !== 'rate') continue;
       const periodHit = (fm.inName === 'godzin' && /\b(?:godz|godzin|godziny|h)\b/.test(f))
@@ -719,8 +859,8 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
     }
   }
 
-  // Check unit conversions (forward AND reverse!)
-  const mConv = f.match(/(?:przelicz|ile\s+([a-z]{1,14})\s+(?:to|ma|wynosi))\s+([0-9]+(?:[.,][0-9]+)?)\s*([a-z]{1,14})(?:\s+na\s+([a-z]{1,14}))?/);
+  // Check unit conversions (forward AND reverse, including "ile to (jest) N X [w/na Y]" — kalk-14!)
+  const mConv = f.match(/(?:przelicz|ile\s+([a-z]{1,14})\s+(?:to|ma|wynosi)|ile\s+to(?:\s+jest)?)\s+(-?[0-9]+(?:[.,][0-9]+)?)\s*([a-z]{1,14})(?:\s+(?:na|w|do)\s+([a-z]{1,14}))?/);
   if (mConv) {
     const numConv = parsePlNumToken(mConv[2]);
     const fromU = normUnitWord(mConv[3]);
@@ -728,7 +868,7 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
     if (numConv !== null) {
       for (const fm of formulas) {
         if (fm.kind !== 'unit') continue;
-        if (fromU === fm.inName && (!toU || toU === fm.outName)) {
+        if (unitMatchesQuery(fromU, fm.inName) && (!toU || unitMatchesQuery(toU, fm.outName))) {
           if (isMultiNumber) return ambiguousFor(fm);
           const val = Number((numConv * fm.factor).toPrecision(15));
           return {
@@ -742,7 +882,7 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
             binaryOp: null,
           };
         }
-        if (fromU === fm.outName && (!toU || toU === fm.inName)) {
+        if (unitMatchesQuery(fromU, fm.outName) && (!toU || unitMatchesQuery(toU, fm.inName))) {
           if (isMultiNumber) return ambiguousFor(fm);
           const val = Number((numConv / fm.factor).toPrecision(15));
           return {
@@ -760,11 +900,50 @@ export function matchLearnedFormulaQuery(rawText, formulas = []) {
     }
   }
 
-  // Check linear/affine formulas: "Ile to brutto dla 500?", "Fahrenheit dla 25", "brutto z 500"
-  for (const fm of formulas) {
-    if (fm.kind !== 'linear') continue;
+  // Check linear/affine formulas (longest outName first, whole-word match, forward AND inverse — kalk-3/4!)
+  const linearFormulas = formulas
+    .filter((fm) => fm.kind === 'linear')
+    .slice()
+    .sort((a, b) => (b.outName || '').length - (a.outName || '').length);
+
+  for (const fm of linearFormulas) {
     const outKey = foldPl(fm.outName);
-    if (outKey && f.includes(outKey)) {
+    const inKey = foldPl(fm.inName);
+    if (!outKey) continue;
+    const outMatch = new RegExp(`(?<![a-z0-9])${escapeRegExp(outKey)}(?![a-z0-9])`).exec(f);
+    const inStem = inKey && inKey.length >= 4 ? inKey.slice(0, Math.min(6, inKey.length)) : inKey;
+    const inMatch = inStem ? new RegExp(`(?<![a-z0-9])${escapeRegExp(inStem)}[a-z]*`).exec(f) : null;
+
+    // Inverse query detection: BOTH "Ile netto to 246 brutto?" AND "246 brutto ile to netto?" / "77 Fahrenheita na Celsjusza?"
+    const outStem = outKey.length >= 4 ? outKey.slice(0, Math.min(6, outKey.length)) : outKey;
+    const outAnyMatch = outMatch || new RegExp(`(?<![a-z0-9])${escapeRegExp(outStem)}[a-z]*`).exec(f);
+    if (inMatch && outAnyMatch) {
+      const ileIdx = f.search(/\bile\b/);
+      const numEnd = allNums[0].index + allNums[0][0].length;
+      const outAfterNum = outAnyMatch.index >= numEnd && (outAnyMatch.index - numEnd) <= 6;
+      const inAfterIle = ileIdx >= 0 && inMatch.index > ileIdx && (outAnyMatch.index < ileIdx || inMatch.index < outAnyMatch.index);
+      const askingIn = inAfterIle || (outAfterNum && inMatch.index !== outAnyMatch.index);
+      if (askingIn && Math.abs(fm.factor) > 1e-12) {
+        if (isMultiNumber) return ambiguousFor(fm);
+        const val = Number(((x - fm.offset) / fm.factor).toPrecision(15));
+        const exprStr = Math.abs(fm.offset) > 1e-12
+          ? `(${formatPlNumber(x)} ${fm.offset > 0 ? '-' : '+'} ${formatPlNumber(Math.abs(fm.offset))}) / ${formatPlNumber(fm.factor)}`
+          : `${formatPlNumber(x)} / ${formatPlNumber(fm.factor)}`;
+        return {
+          tool: 'calculator',
+          trigger: 'learned_formula',
+          formula: fm,
+          inverse: true,
+          args: { expr: exprStr },
+          value: val,
+          formatted: formatPlNumber(val),
+          steps: [`Wzór RSI (odwrotny): ${fm.label}`, `${exprStr} = ${formatPlNumber(val)}`],
+          binaryOp: null,
+        };
+      }
+    }
+
+    if (outMatch) {
       if (isMultiNumber) return ambiguousFor(fm);
       const val = Number((x * fm.factor + fm.offset).toPrecision(15));
       const exprStr = Math.abs(fm.offset) > 1e-12
@@ -944,6 +1123,17 @@ export class MathHeadAdapter {
     return cache;
   }
 
+  async _ensureWideCache(mathNet) {
+    if (mathNet._wideCache) return mathNet._wideCache;
+    const cache = [];
+    for (const [a, op, b, exact] of WIDE_GUARD_PAIRS) {
+      const fwd = await mathNet.forward(a, op, b);
+      cache.push({ a, op, b, exact, hidden: fwd.hidden, baseLogits: fwd.logits });
+    }
+    mathNet._wideCache = cache;
+    return cache;
+  }
+
   _probeMask(cache, dW, db) {
     const mask = new Array(cache.length);
     let hits = 0;
@@ -971,23 +1161,33 @@ export class MathHeadAdapter {
   async guardedLearnFromVerifier(mathNet, a, op, b, exactValue) {
     const fwd = await mathNet.forward(a, op, b);
     const cache = await this._ensureProbeCache(mathNet);
+    const wideCache = await this._ensureWideCache(mathNet);
     const beforeLogits = this.applyLogits(fwd.hidden, fwd.logits);
     const beforeDec = decodeMathLogits(beforeLogits);
     const beforeP = this._probeMask(cache, this.dW, this.db);
+    const beforeWide = this._probeMask(wideCache, this.dW, this.db);
     if (beforeDec.value === exactValue) {
-      return { updated: false, alreadyCorrect: true, before: beforeDec, after: beforeDec, probeBefore: beforeP.hits, probeAfter: beforeP.hits, probeTotal: cache.length };
+      return {
+        updated: false, alreadyCorrect: true, before: beforeDec, after: beforeDec,
+        probeBefore: beforeP.hits, probeAfter: beforeP.hits, probeTotal: cache.length,
+        wideBefore: beforeWide.hits, wideAfter: beforeWide.hits, wideTotal: wideCache.length,
+      };
     }
 
     const probeBefore = beforeP.hits;
+    const wideBefore = beforeWide.hits;
     const targets = encodeMathTargets(exactValue);
     const candDW = new Float32Array(this.dW);
     const candDb = new Float32Array(this.db);
-    const lr = 0.22;
+    // Normalized SGD step prevents logit explosion when hidden norms reach ~58 (net-1)!
+    let hNormSq = 0;
+    for (let i = 0; i < MATH_HIDDEN2; i++) hNormSq += fwd.hidden[i] * fwd.hidden[i];
+    const stepLr = 0.22 / (1 + hNormSq);
     const clampVal = 0.85;
 
     let stepsUsed = 0;
     let afterDec = beforeDec;
-    for (let step = 0; step < 12; step++) {
+    for (let step = 0; step < 250; step++) {
       stepsUsed = step + 1;
       const curLogits = new Float32Array(MATH_OUTPUT_DIM);
       for (let j = 0; j < MATH_OUTPUT_DIM; j++) {
@@ -1009,7 +1209,7 @@ export class MathHeadAdapter {
       for (let j = 0; j < MATH_OUTPUT_DIM; j++) {
         const gj = dlogits[j];
         if (Math.abs(gj) < 1e-6) continue;
-        let nb = candDb[j] - lr * gj;
+        let nb = candDb[j] - stepLr * gj;
         if (nb > clampVal) nb = clampVal;
         else if (nb < -clampVal) nb = -clampVal;
         candDb[j] = nb;
@@ -1017,7 +1217,7 @@ export class MathHeadAdapter {
           const hi = fwd.hidden[i];
           if (hi === 0) continue;
           const idx = i * MATH_OUTPUT_DIM + j;
-          let nw = candDW[idx] - lr * hi * gj;
+          let nw = candDW[idx] - stepLr * hi * gj;
           if (nw > clampVal) nw = clampVal;
           else if (nw < -clampVal) nw = -clampVal;
           candDW[idx] = nw;
@@ -1025,7 +1225,7 @@ export class MathHeadAdapter {
       }
     }
 
-    // Evaluate per-probe non-regression mask on quantized (toFixed(4)) weights matching JSON persistence!
+    // Evaluate per-probe non-regression mask AND 180-pair wide guard on quantized (toFixed(4)) weights!
     const qDW = this._quantize4(candDW);
     const qDb = this._quantize4(candDb);
     const finalLogits = new Float32Array(MATH_OUTPUT_DIM);
@@ -1036,9 +1236,12 @@ export class MathHeadAdapter {
     }
     afterDec = decodeMathLogits(finalLogits);
     const afterP = this._probeMask(cache, qDW, qDb);
+    const afterWide = this._probeMask(wideCache, qDW, qDb);
     const probeAfter = afterP.hits;
+    const wideAfter = afterWide.hits;
     const noProbeLost = beforeP.mask.every((wasOk, idx) => !wasOk || afterP.mask[idx]);
-    const accepted = (afterDec.value === exactValue) && noProbeLost;
+    const wideOk = wideAfter >= wideBefore;
+    const accepted = (afterDec.value === exactValue) && noProbeLost && wideOk;
 
     this.errorsCaught += 1;
     if (accepted) {
@@ -1046,10 +1249,12 @@ export class MathHeadAdapter {
       this.db.set(qDb);
       this.updates += 1;
       this.errorsFixed += 1;
-      this.recentLog.push(`${a} ${op} ${b}: ${beforeDec.value} → ${afterDec.value} (sonda ${probeAfter}/${cache.length}, 0 regresji)`);
+      this.recentLog.push(`${a} ${op} ${b}: ${beforeDec.value} → ${afterDec.value} (lokalna korekta, sonda ${probeAfter}/${cache.length}, 180-p: ${wideBefore}→${wideAfter})`);
       this.recentLog = this.recentLog.slice(-12);
     } else {
-      const reason = !noProbeLost ? 'utrata sondy' : 'nie trafił po zaokrągleniu';
+      const reason = !noProbeLost
+        ? 'utrata sondy'
+        : (!wideOk ? `spadek na teście 180 par (${wideBefore}→${wideAfter})` : 'nie trafił po zaokrągleniu');
       this.recentLog.push(`${a} ${op} ${b}: ODRZUCONO (${reason}, sonda ${probeBefore}→${probeAfter}/${cache.length})`);
       this.recentLog = this.recentLog.slice(-12);
     }
@@ -1064,7 +1269,11 @@ export class MathHeadAdapter {
       probeBefore,
       probeAfter,
       probeTotal: cache.length,
+      wideBefore,
+      wideAfter,
+      wideTotal: wideCache.length,
       noProbeLost,
+      wideOk,
     };
   }
 

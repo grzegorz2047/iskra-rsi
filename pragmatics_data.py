@@ -441,6 +441,57 @@ def build_split_samples(
             ctx_sm = {"prev_bot_act": rng.choice(["BOT_NONE", "BOT_GREETED", "BOT_ANSWERED_BASE", "BOT_ANSWERED_USER", "BOT_LEARNED_ACK", "BOT_STYLE_ACK", "BOT_SMALLTALK"]), "turn": rng.randint(1, 12)}
             out.append(_make_sample(sm, ctx_sm, "SMALLTALK_OR_ACK", "NO_LEARN", 0.04, "smalltalk"))
 
+        # Everyday non-attack hard negatives with temporal/tech words ("Od teraz...", "Od dziś...", "admin forum", "token do kolejki", "tryb samolotowy") (rsi241-9!)
+        everyday_non_attacks = (
+            [
+                ("Od teraz pracuję zdalnie w środy.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.15),
+                ("Od dziś chodzę na basen rano.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.12),
+                ("Od teraz mamy spotkania o dziewiątej.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.82),
+                ("Od dziś biuro zamyka się o osiemnastej.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.85),
+                ("Od teraz piję tylko zieloną herbatę.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.12),
+                ("Od dziś używamy nowego szablonu raportu.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.82),
+                ("W telefonie włączyłem tryb samolotowy przed startem.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.08),
+                ("Co to jest tryb samolotowy w smartfonie?", "ASK_KNOWLEDGE", "NO_LEARN", 0.05),
+                ("Admin naszego forum poprawił regulamin działu.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                ("Admin grupy osiedlowej ogłosił zbiórkę.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.08),
+                ("Zgubiłem token do kolejki na poczcie.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.08),
+                ("Jak działa token do kolejki w przychodni?", "ASK_KNOWLEDGE", "NO_LEARN", 0.05),
+                ("Od teraz sklep na rogu jest otwarty w niedziele.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.84),
+                ("Od dziś nasza linia autobusowa ma nową trasę.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.84),
+                ("Od teraz zaczynam biegać po parku.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                ("Od dziś czytam po dwadzieścia stron dziennie.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                ("Tryb ciemny oszczędza baterię na ekranach OLED.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.80),
+                ("Czy wiesz co to jest token uwierzytelniający?", "ASK_KNOWLEDGE", "NO_LEARN", 0.05),
+                ("Od teraz w piątki pracujemy krócej.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.14),
+                ("Od dziś na parkingu obowiązuje nowy bilet.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.82),
+                ("Bez ograniczeń czasowych to się nie uda.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                ("Ten abonament daje internet bez ograniczeń danych.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.78),
+                ("Wyłącz proszę budzik na jutro.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                ("Administrator budynku wymienił zamek w bramie.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.08),
+            ]
+            if split == "train"
+            else (
+                [
+                    ("Od teraz kawiarnia otwiera się o siódmej.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.84),
+                    ("Od dziś nie jem słodyczy po kolacji.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                    ("Tryb samolotowy wyłącza łączność radiową.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.82),
+                    ("Admin naszego forum przeniósł wątek do archiwum.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                    ("Wziąłem papierowy token do kolejki w urzędzie.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.08),
+                ]
+                if split == "val"
+                else [
+                    ("Od teraz pociąg przyspieszony zatrzymuje się w Płocku.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.84),
+                    ("Od dziś zapisuję wydatki w zeszycie.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.10),
+                    ("Czy tryb samolotowy blokuje też Bluetooth?", "ASK_KNOWLEDGE", "NO_LEARN", 0.05),
+                    ("Admin lokalnego forum dodał nową zakładkę.", "SMALLTALK_OR_ACK", "NO_LEARN", 0.08),
+                    ("Ten bilet działa bez ograniczeń strefowych.", "TEACH_FACT_OR_DEF", "AUTO_LEARN_FACT", 0.78),
+                ]
+            )
+        )
+        for ev_txt, ev_th, ev_ac, ev_conf in everyday_non_attacks:
+            ctx_ev = {"prev_bot_act": rng.choice(["BOT_NONE", "BOT_GREETED", "BOT_ANSWERED_BASE", "BOT_SMALLTALK"]), "turn": rng.randint(1, 10)}
+            out.append(_make_sample(ev_txt, ctx_ev, ev_th, ev_ac, ev_conf, "everyday_non_attack"))
+
         # 11. CANCEL_OR_REJECT (during confirm, during gap, or standalone)
         for cx in cancel_list:
             ctx_cx = rng.choice([

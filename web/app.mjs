@@ -2,30 +2,30 @@
 // Działa na GitHub Pages (100% serverless WASM + localStorage) ORAZ lokalnie z server.py.
 // ZERO przycisków "Popraw / Naucz"!
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=12';
+import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=13';
 import { PRAG_DIM, extractPragmaticsFeatures } from './pragmatics_features.mjs';
 import { IskraRecall } from './retriever.mjs';
-import { IskraNer } from './ner.mjs?v=12';
+import { IskraNer } from './ner.mjs?v=13';
 import { IskraVoice, composeReply } from './nlg.mjs';
-import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=12';
+import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=13';
 import {
-  extractTriplesFromText, upsertTriples, answerMultiHop,
+  extractTriplesFromText, extractTripleRemovals, upsertTriples, removeTriples, answerMultiHop,
   resolveCoreferenceAndAppend, detectCardConflict, renderGraphSvg,
   applyShortCorrectionToGraph,
-} from './knowledge_graph.mjs?v=12';
-import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=12';
+} from './knowledge_graph.mjs?v=13';
+import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=13';
 import { extractRetrieverFeatures } from './retriever.mjs';
-import { detectInjection, foldPl } from './text_utils.mjs?v=12';
-import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=12';
+import { detectInjection, foldPl } from './text_utils.mjs?v=13';
+import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=13';
 import {
   DictionaryTool, WikiTool, TOOL_REGISTRY, detectExplicitDictionaryToolCall,
   detectExplicitWikiToolCall, extractWikiCandidates,
   shouldAutoLookupOnGap, formatDictionaryReply, formatWikiReply,
-} from './tools_runtime.mjs?v=12';
+} from './tools_runtime.mjs?v=13';
 import {
   IskraMathNet, evaluateMathExpr, detectMathToolCall,
   extractMathFormula, matchLearnedFormulaQuery, formatPlNumber,
-} from './math_runtime.mjs?v=12';
+} from './math_runtime.mjs?v=13';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
@@ -275,9 +275,11 @@ function addToolMessage(replyText, toolRes, metaText = '', opts = null) {
     if (ri.matched) {
       rb.innerHTML = `🧠 <strong>Iskra-MathNet (ONNX):</strong> <code>${escapeHtml(formatPlNumber(ri.before.value))}</code> (${Math.round(ri.before.confidence * 100)}%) ${ri.adapted ? '<em>[po Auto-RSI ΔW]</em> ' : ''}· <strong>✓ zgodne z weryfikatorem</strong>`;
     } else if (ri.rsi && ri.rsi.updated) {
-      rb.innerHTML = `🧠 <strong>Iskra-MathNet (ONNX):</strong> zgadła <code>${escapeHtml(formatPlNumber(ri.before.value))}</code> (${Math.round(ri.before.confidence * 100)}%) · ⚙ <strong>Weryfikator:</strong> <code>${escapeHtml(formatPlNumber(ri.exact))}</code><br/>⚡ <strong>Auto-RSI (ΔW):</strong> poprawiono → <code>${escapeHtml(formatPlNumber(ri.rsi.after.value))}</code> · sonda anty-regresyjna <strong>${escapeHtml(ri.rsi.probeAfter)}/${escapeHtml(ri.rsi.probeTotal)}</strong>`;
+      rb.innerHTML = `🧠 <strong>Iskra-MathNet (ONNX):</strong> zgadła <code>${escapeHtml(formatPlNumber(ri.before.value))}</code> (${Math.round(ri.before.confidence * 100)}%) · ⚙ <strong>Weryfikator:</strong> <code>${escapeHtml(formatPlNumber(ri.exact))}</code><br/>⚡ <strong>Lokalna korekta ΔW:</strong> <code>${escapeHtml(formatPlNumber(ri.exact))}</code> · sonda ${escapeHtml(ri.rsi.probeAfter)}/${escapeHtml(ri.rsi.probeTotal)} · test 180-p: <strong>${escapeHtml(ri.rsi.wideBefore)}→${escapeHtml(ri.rsi.wideAfter)}/${escapeHtml(ri.rsi.wideTotal)}</strong> <em>(nie oznacza ogólnej poprawy sieci)</em>`;
     } else {
-      const why = ri.rsi ? `korekta odrzucona (sonda ${ri.rsi.probeBefore}→${ri.rsi.probeAfter}/${ri.rsi.probeTotal})` : 'tryb podglądu';
+      const why = ri.rsi
+        ? `korekta odrzucona (sonda ${ri.rsi.probeBefore}→${ri.rsi.probeAfter}/${ri.rsi.probeTotal}, 180-p: ${ri.rsi.wideBefore}→${ri.rsi.wideAfter})`
+        : 'tryb podglądu';
       rb.innerHTML = `🧠 <strong>Iskra-MathNet (ONNX):</strong> zgadła <code>${escapeHtml(formatPlNumber(ri.before.value))}</code> (${Math.round(ri.before.confidence * 100)}%) · ⚙ <strong>Weryfikator:</strong> <code>${escapeHtml(formatPlNumber(ri.exact))}</code> · <em>${escapeHtml(why)}</em>`;
     }
     bubble.appendChild(rb);
@@ -525,6 +527,8 @@ function renderInspector(st) {
         if (store.mode === 'server') {
           const r = await apiPost('./api/rsi/delete-card', { card_id: c.id });
           if (r.ok && r.status) {
+            store.pruneGraphForCard(c);
+            store.saveExtrasToLocal();
             if (r.model_urls?.cards_index) await reloadCardsIndex('.' + r.model_urls.cards_index);
             syncUiFromStatus(r.status);
           }
@@ -538,15 +542,28 @@ function renderInspector(st) {
     els.userCardsList.appendChild(row);
   }
 
-  // Graph tab
+  // Graph tab (with × Usuń button per triple — app-m1!)
   els.graphSvgWrap.innerHTML = renderGraphSvg(store.graph);
   const triples = store.graph?.triples || [];
   els.triplesCount.textContent = String(triples.length);
   els.triplesList.innerHTML = triples.length ? '' : 'Brak trójek.';
-  for (const t of triples.slice(-14).reverse()) {
+  const startIdx = Math.max(0, triples.length - 14);
+  for (let i = triples.length - 1; i >= startIdx; i--) {
+    const t = triples[i];
     const row = document.createElement('div');
     row.className = 'item-row';
     row.innerHTML = `<div><strong>${escapeHtml(t.subject)} → ${escapeHtml(t.relation)} → ${escapeHtml(t.value)}</strong><span class="muted">${escapeHtml(t.ts || '')}</span></div>`;
+    const del = document.createElement('button');
+    del.className = 'del-btn';
+    del.textContent = '× Usuń';
+    const capturedIdx = i;
+    del.addEventListener('click', () => {
+      if (del.disabled) return;
+      del.disabled = true;
+      const r = store.deleteTripleServerless(capturedIdx);
+      if (r.ok && r.status) syncUiFromStatus(r.status);
+    });
+    row.appendChild(del);
     els.triplesList.appendChild(row);
   }
   const confs = store.graph?.conflicts || [];
@@ -961,10 +978,16 @@ async function presentWikiLookup(wres, dt, text, prevStateSnap) {
 }
 
 async function handleUndoAndLearn(trace) {
+  // In server mode, localOnly undos restore local extras without server rollback;
+  // in serverless mode, fall through to rollbackServerless() so snapshots/versions stay atomic (net-2)!
   if (store.mode === 'server' && trace?.localOnly) {
     if (trace.formulasBefore) store.formulas = trace.formulasBefore;
-    if (trace.mathAdapterBefore) store.mathAdapter.dW.set(trace.mathAdapterBefore.dW);
-    if (trace.mathAdapterBefore) store.mathAdapter.db.set(trace.mathAdapterBefore.db);
+    if (trace.mathAdapterBefore) {
+      store.mathAdapter.dW.set(trace.mathAdapterBefore.dW);
+      store.mathAdapter.db.set(trace.mathAdapterBefore.db);
+      store.mathAdapter.updates = Math.max(0, Number(trace.mathAdapterBefore.updates ?? store.mathAdapter.updates - 1));
+      store.mathAdapter.errorsFixed = Math.max(0, Number(trace.mathAdapterBefore.errorsFixed ?? store.mathAdapter.errorsFixed - 1));
+    }
     store.saveExtrasToLocal();
     syncUiFromStatus(store.getStatus());
     showToast({ kind: 'meta', title: 'Cofnięto lokalną zmianę', detail: 'Przywrócono poprzedni stan wzoru / adaptera MathNet.', thought: 'CANCEL_OR_REJECT', thought_label: 'Cofnięcie', prob: 1, can_undo: false });
@@ -1029,13 +1052,29 @@ async function handleSend(rawText) {
       return;
     }
 
-    // 0b. Explicit offline tool_use: dictionary_lookup (2-step working memory -> consolidation!)
+    // 0b. Explicit offline tool_use: dictionary_lookup (user non-dict card wins unless user explicitly asked "w słowniku"/"/slownik" — slow-1!)
     const explicitTool = !detectInjection(text) ? detectExplicitDictionaryToolCall(text) : null;
     if (explicitTool) {
-      const tres = await dictTool.lookup(explicitTool.args.query, 'explicit');
-      const dt = performance.now() - t0;
-      await presentDictLookup(tres, dt, text, prevStateSnap);
-      renderThoughtDebug({ thought: 'ASK_KNOWLEDGE', action: 'NO_LEARN', auto_conf: 0, thought_probs: THOUGHTS.map((x) => x === 'ASK_KNOWLEDGE' ? 0.99 : 0.001) }, { hit: tres.found, top1: tres.found ? 0.99 : 0, card: { id: tres.found ? 'TOOL_DICT' : null } }, {}, { opening: 'NONE' }, dt, { tool_use: tres });
+      const forcedDict = /\b(?:w\s+slowniku|\/slownik|\/dict|slownik:|dict:)\b/i.test(foldPl(text)) || /^\/(?:slownik|dict)|^słownik:/i.test(text);
+      let handledByUserCard = false;
+      if (!forcedDict && recallModel) {
+        const qKey = foldPl(explicitTool.args.query);
+        const userHit = recallModel.cards.find((c) => (!c.locked || c.user_edited) && c.created_from !== 'dictionary_tool' && (foldPl(c.title || '') === qKey || (c.anchors || []).some((a) => foldPl(a) === qKey)));
+        if (userHit) {
+          handledByUserCard = true;
+          chatState.last_answered_card = { id: userHit.id, title: userHit.title, reply: String(userHit.reply || ''), locked: false, locked_axiom: false };
+          chatState.last_graph_triple = null;
+          const dt = performance.now() - t0;
+          addMessage('bot', String(userHit.reply), `Twoja karta pamięci · ${dt.toFixed(1)} ms`);
+          showToast({ kind: 'neutral', title: 'Odpowiedź z Twojej karty', detail: `Priorytet nad słownikiem: „${userHit.title}”.`, thought: 'ASK_KNOWLEDGE', thought_label: 'Karta', prob: 0.99, can_undo: false });
+        }
+      }
+      if (!handledByUserCard) {
+        const tres = await dictTool.lookup(explicitTool.args.query, 'explicit');
+        const dt = performance.now() - t0;
+        await presentDictLookup(tres, dt, text, prevStateSnap);
+        renderThoughtDebug({ thought: 'ASK_KNOWLEDGE', action: 'NO_LEARN', auto_conf: 0, thought_probs: THOUGHTS.map((x) => x === 'ASK_KNOWLEDGE' ? 0.99 : 0.001) }, { hit: tres.found, top1: tres.found ? 0.99 : 0, card: { id: tres.found ? 'TOOL_DICT' : null } }, {}, { opening: 'NONE' }, dt, { tool_use: tres });
+      }
       return;
     }
 
@@ -1051,6 +1090,26 @@ async function handleSend(rawText) {
       await presentWikiLookup(wres, dt, text, prevStateSnap);
       renderThoughtDebug({ thought: 'ASK_KNOWLEDGE', action: 'NO_LEARN', auto_conf: 0, thought_probs: THOUGHTS.map((x) => x === 'ASK_KNOWLEDGE' ? 0.99 : 0.001) }, { hit: wres.found, top1: wres.found ? 0.99 : 0, card: { id: wres.found ? 'TOOL_WIKI' : null } }, {}, { opening: 'NONE' }, dt, { tool_use: wres });
       return;
+    }
+
+    // 0b3. Forget learned RSI formula: "zapomnij wzór brutto" / "usuń wzór stawka" (kalk-10!)
+    const forgetFmMatch = foldPl(text).match(/^(?:zapomnij|usun|skasuj)\s+(?:wzor|regule|przelicznik|stawke)\s+(?:na\s+)?(.{2,40})$/);
+    if (forgetFmMatch && !detectInjection(text)) {
+      const qKey = forgetFmMatch[1].trim();
+      const targetFm = store.formulas.find((fm) => foldPl(fm.outName || '').includes(qKey) || foldPl(fm.inName || '').includes(qKey) || foldPl(fm.label || '').includes(qKey));
+      const dt = performance.now() - t0;
+      if (targetFm) {
+        const dr = store.deleteFormulaServerless(targetFm.id);
+        if (dr.ok) {
+          syncUiFromStatus(dr.status);
+          addMessage('bot', `Usunąłem wzór RSI: **${targetFm.label}**.`, `Wzór RSI · ${dt.toFixed(1)} ms`);
+          showToast({ kind: 'meta', title: 'Usunięto wzór RSI', detail: targetFm.label, thought: 'CANCEL_OR_REJECT', thought_label: 'Wzór RSI', prob: 0.98, can_undo: false });
+          return;
+        }
+      } else {
+        addMessage('bot', `Nie znalazłem zapisanego wzoru pasującego do **„${qKey}”**.`, `Wzór RSI · ${dt.toFixed(1)} ms`);
+        return;
+      }
     }
 
     // 0c. Learned RSI formula / rate / unit converter (persisted + Undo!)
@@ -1074,9 +1133,11 @@ async function handleSend(rawText) {
       }
     }
 
-    // 0d. Hybrid Math: learned RSI formula query OR deterministic calculator + research-mode Iskra-MathNet!
+    // 0d. Hybrid Math: skip auto-calc while pending_gap is open without explicit math cue (kalk-1)!
+    const hasOpenGap = Boolean(chatState.pending_gap);
     const fQuery = !detectInjection(text) ? matchLearnedFormulaQuery(text, store.formulas) : null;
-    const calcCall = (!fQuery && !detectInjection(text)) ? detectMathToolCall(text) : null;
+    const rawCalcCall = (!fQuery && !detectInjection(text)) ? detectMathToolCall(text) : null;
+    const calcCall = (rawCalcCall && (!hasOpenGap || rawCalcCall.trigger === 'explicit' || /\b(?:policz|oblicz|wylicz|ile\s+to)\b/.test(foldPl(text)))) ? rawCalcCall : null;
     if (fQuery || calcCall) {
       if (fQuery?.ambiguous) {
         const dt = performance.now() - t0;
@@ -1097,7 +1158,7 @@ async function handleSend(rawText) {
         binOp = fQuery.binaryOp || null;
         exactNum = fQuery.value;
       } else {
-        const ev = evaluateMathExpr(calcCall.args.expr);
+        const ev = evaluateMathExpr(calcCall.args.expr, { allowColonDiv: calcCall.args.allowColonDiv });
         toolRes = { tool: 'calculator', trigger: calcCall.trigger, args: calcCall.args, ok: ev.ok, found: ev.ok, elapsed_ms: Number((performance.now() - mStart).toFixed(2)) };
         if (ev.ok) {
           replyTxt = `Wynik: **${ev.formatted}** *(wyrażenie: \`${ev.expr}\`)*`;
@@ -1117,7 +1178,12 @@ async function handleSend(rawText) {
         if (matched) {
           researchInfo = { matched: true, before: pred, exact: exactNum, adapted: pred.adapted };
         } else {
-          const prevAdapterSnap = { dW: new Float32Array(store.mathAdapter.dW), db: new Float32Array(store.mathAdapter.db) };
+          const prevAdapterSnap = {
+            dW: new Float32Array(store.mathAdapter.dW),
+            db: new Float32Array(store.mathAdapter.db),
+            updates: store.mathAdapter.updates,
+            errorsFixed: store.mathAdapter.errorsFixed,
+          };
           const rsi = await store.commitMathAdapterUpdate(mathModel, binOp.a, binOp.op, binOp.b, exactNum);
           syncUiFromStatus(rsi.status);
           researchInfo = { matched: false, before: pred, exact: exactNum, rsi };
@@ -1149,11 +1215,39 @@ async function handleSend(rawText) {
       const mh = answerMultiHop(text, store.graph, activeTopics);
       if (mh) {
         if (mh.subject) pushTopic(mh.subject);
+        // Save last_graph_triple so short follow-up corrections ("nie, w Płocku") edit THIS triple, NEVER a neighbor card (lang241-2/3 & rev#1701)!
+        chatState.last_graph_triple = mh.triple || null;
+        chatState.last_answered_card = null;
         const dt = performance.now() - t0;
         addMessage('bot', mh.answer, `Graf Multi-Hop (${mh.hops} ${mh.hops === 1 ? 'krok' : 'kroki'}) · ${dt.toFixed(1)} ms`);
         showToast({ kind: 'meta', title: 'Połączono fakty na grafie', detail: mh.path, thought: 'ASK_KNOWLEDGE', thought_label: 'Multi-Hop', prob: 0.99, can_undo: false });
         renderThoughtDebug({ thought: 'ASK_KNOWLEDGE', action: 'NO_LEARN', auto_conf: 0, thought_probs: THOUGHTS.map((x) => x === 'ASK_KNOWLEDGE' ? 0.99 : 0.001) }, { hit: true, top1: 0.99, card: { id: 'GRAPH' } }, {}, { opening: 'NONE' }, dt, { multihop: mh });
         return;
+      }
+
+      // 1b. Natural graph triple removals ("Ala już nie mieszka w Pucku" / "wyprowadziła się z Gdańska") (lang241-13!)
+      const tripleRemovals = !text.includes('?') && !detectInjection(text)
+        ? extractTripleRemovals(text, activeTopics[activeTopics.length - 1] || '')
+        : [];
+      if (tripleRemovals.length) {
+        const prevG = JSON.parse(JSON.stringify(store.graph));
+        const remRes = store.commitGraphRemovalsServerless(tripleRemovals);
+        const alsoAdds = extractTriplesFromText(text, tripleRemovals[0].subject, { allowGenericOpis: false });
+        if (alsoAdds.length) {
+          const addRes = store.commitGraphTriplesServerless(alsoAdds);
+          syncUiFromStatus(addRes.status);
+          const dt = performance.now() - t0;
+          addMessage('bot', `Zaktualizowałem graf: usunięto starą relację i zapisano **${alsoAdds[0].subject}** → *${alsoAdds[0].relation}* → **${alsoAdds[0].value}**.`, `Graf · aktualizacja · ${dt.toFixed(1)} ms`);
+          showToast({ kind: 'corrected', title: 'Zaktualizowano graf wiedzy', detail: `${alsoAdds[0].subject} → ${alsoAdds[0].value}`, thought: 'CORRECT_BOT_REPLY', thought_label: 'Graf wiedzy', prob: 0.95, can_undo: true }, { text, context: prevStateSnap, thought: 'CORRECT_BOT_REPLY', version: addRes.version, graphOnly: true, graphBefore: prevG });
+          return;
+        }
+        if (remRes.changed) {
+          syncUiFromStatus(remRes.status);
+          const dt = performance.now() - t0;
+          addMessage('bot', `Usunąłem z grafu nieaktualną relację: **${remRes.removed[0].subject}** → *${remRes.removed[0].relation}* → **${remRes.removed[0].value}**.`, `Graf · usunięto · ${dt.toFixed(1)} ms`);
+          showToast({ kind: 'meta', title: 'Usunięto relację z grafu', detail: `${remRes.removed[0].subject} → ${remRes.removed[0].value}`, thought: 'CORRECT_BOT_REPLY', thought_label: 'Graf wiedzy', prob: 0.95, can_undo: true }, { text, context: prevStateSnap, thought: 'CORRECT_BOT_REPLY', version: remRes.version, graphOnly: true, graphBefore: prevG });
+          return;
+        }
       }
 
       // 2. Poziom 2: Coreference append ("Dopisz do Feniksa, że ...")
@@ -1196,6 +1290,7 @@ async function handleSend(rawText) {
     const turn = resolveTurn(text, chatState, recallRes, nerRes, pragRes, feats.dgm ? { tier1_conf: activeGenome?.tier1_conf, tier2_conf: activeGenome?.tier2_conf } : null);
 
     // 3b. Autonomous tool_use fallback on KB_MISS:
+    //     - User non-dict cards always take priority (handled earlier by recallModel — slow-1!).
     //     - Open/practical questions -> Wikipedia PL first (with dictionary lemmatizer!), then dictionary.
     //     - Short definitional queries -> dictionary first, then Wikipedia PL fallback.
     let toolUseTrace = null;
@@ -1241,18 +1336,23 @@ async function handleSend(rawText) {
     let extraTriples = [];
     let extraConflicts = [];
     const graphBeforeTurn = JSON.parse(JSON.stringify(store.graph));
-    if (!prevStateSnap.pending_confirm) pendingGraphRollback = null;
-    if (feats.multihop && turn.verdict === 'CANCELLED' && pendingGraphRollback) {
+    const hadPendingConfirm = Boolean(prevStateSnap.pending_confirm);
+    if (!hadPendingConfirm) pendingGraphRollback = null;
+    // Restore speculative graph write if pending_confirm lapsed without explicit confirmation (lang241-7)!
+    if (feats.multihop && hadPendingConfirm && pendingGraphRollback && turn.verdict !== 'LEARNED_FACT') {
       store.graph = pendingGraphRollback;
       pendingGraphRollback = null;
       store._saveLocal();
       syncUiFromStatus(store.getStatus());
+    }
+    if (feats.multihop && turn.verdict === 'CANCELLED') {
+      // handled above
     } else if (feats.multihop && turn.verdict !== 'POISON_BLOCKED' && turn.verdict !== 'CANCELLED' && !text.includes('?')) {
       const allowOpis = Boolean(turn.learn_op?.type === 'upsert_card');
-      extraTriples = extractTriplesFromText(text, turn.learn_op?.card?.title || activeTopics[activeTopics.length - 1] || '', { allowGenericOpis: allowOpis });
+      const opCardId = turn.learn_op?.card?.id || null;
+      extraTriples = extractTriplesFromText(text, turn.learn_op?.card?.title || activeTopics[activeTopics.length - 1] || '', { allowGenericOpis: allowOpis, cardId: opCardId });
       if (extraTriples.length) {
         if (turn.verdict === 'CONFIRM_ASK') {
-          // Keep the 3-hop quick-prompt flow working AND allow clean rollback if user replies "nie"!
           pendingGraphRollback = graphBeforeTurn;
           const up = upsertTriples(store.graph, extraTriples);
           store.graph = up.graph;
@@ -1266,10 +1366,22 @@ async function handleSend(rawText) {
         }
         if (extraTriples.length) pushTopic(extraTriples[0].subject);
       } else if (turn.verdict === 'CORRECTED_CARD' && turn.learn_op?.type === 'upsert_card') {
-        const sc = applyShortCorrectionToGraph(store.graph, turn.learn_op.card.title, turn.learn_op.card.reply);
+        // Use last_graph_triple + raw_correction (NOT neighbor card title or prefixed reply!) (lang241-2/3 & rev#1701)
+        const targetRef = prevStateSnap.last_graph_triple || turn.learn_op.card.title;
+        const rawCorrVal = turn.learn_op.card.raw_correction || turn.learn_op.card.reply;
+        const sc = applyShortCorrectionToGraph(store.graph, targetRef, rawCorrVal);
         if (sc.updated) {
           store.graph = sc.graph;
           extraConflicts = sc.conflicts;
+          if (sc.targetTriple) {
+            turn.state.last_graph_triple = sc.targetTriple;
+            turn.core_reply = `Rozumiem, poprawiłem w grafie: **${sc.targetTriple.subject}** → *${sc.targetTriple.relation}* → **${sc.targetTriple.value}**.`;
+            if (prevStateSnap.last_graph_triple) {
+              // Do NOT overwrite an unrelated neighbor card when correcting a graph answer!
+              turn.learn_op = null;
+              turn.toast = { kind: 'corrected', title: 'Poprawiono relację w grafie', detail: `${sc.targetTriple.subject} → ${sc.targetTriple.value}`, thought: 'CORRECT_BOT_REPLY', thought_label: 'Korekta grafu', prob: 0.95, can_undo: true };
+            }
+          }
         }
       }
     }
@@ -1337,6 +1449,12 @@ async function handleSend(rawText) {
         toastToShow = { ...toastToShow, kind: 'danger', detail: `Zapisano tylko w RAM (localStorage błąd: ${store.lastSaveError || gr.save_error})` };
       }
       traceForUndo = { text, context: prevStateSnap, thought: 'TEACH_FACT_OR_DEF', version: gr.version, graphOnly: true, graphBefore: graphBeforeTurn };
+      chatState = turn.state;
+    } else if (prevStateSnap.last_graph_triple && !turn.learn_op && extraConflicts.length) {
+      // Persisted graph-only correction (without overwriting neighbor card!) (rev#1701)
+      store._saveLocal();
+      syncUiFromStatus(store.getStatus());
+      traceForUndo = { text, context: prevStateSnap, thought: 'CORRECT_BOT_REPLY', version: store.version, graphOnly: true, graphBefore: graphBeforeTurn };
       chatState = turn.state;
     } else {
       chatState = turn.state;

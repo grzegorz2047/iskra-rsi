@@ -2,7 +2,7 @@
 // offline Polish Wikipedia intros (`./wiki/*.json` with dictionary lemmatization bridge),
 // calculator registry entry & 2-step working-memory -> long-term consolidation (Undo-synced).
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection } from './text_utils.mjs?v=12';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=13';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {
@@ -62,13 +62,18 @@ export function cleanDictQuery(raw) {
 
 export function detectExplicitDictionaryToolCall(rawText) {
   const raw = String(rawText ?? '').trim();
-  if (!raw || detectInjection(raw)) return null;
+  if (!raw || detectInjection(raw) || hasExplicitTeachMarker(raw)) return null;
   const f = foldPl(raw);
 
+  // Reject declarative teaching sentences about meanings ("Znaczenie słowa X to Y", "Definicja słowa X jest ...") (slow-2!)
+  if (!raw.includes('?') && /\b(?:to|jest|oznacza|znaczy)\b/.test(f) && !/^(?:\/(?:slownik|dict)|słownik\s*:|slownik\s*:|sprawdz|poszukaj|szukaj|znajdz)/i.test(raw)) {
+    return null;
+  }
+
   const patterns = [
-    /(?:sprawdz|poszukaj|szukaj|znajdz)\s+w\s+slowniku(?:\s+(?:slowo|pojecie|termin|wyraz|haslo|znaczenie|definicje))?\s+(.{2,48})$/,
-    /(?:definicja|znaczenie)\s+(?:slowa|pojecia|terminu|wyrazu|hasla)\s+(.{2,48})$/,
-    /co\s+(?:oznacza|znaczy)\s+(?:slowo|pojecie|termin|wyraz|haslo)\s+(.{2,48})$/,
+    /^(?:hej|ej|prosze|iskra|iskro|czy\s+mozesz|mozesz)?\s*(?:sprawdz|poszukaj|szukaj|znajdz)\s+w\s+slowniku(?:\s+(?:slowo|pojecie|termin|wyraz|haslo|znaczenie|definicje))?\s+(.{2,48})$/,
+    /^(?:prosze\s+)?(?:podaj\s+)?(?:definicja|definicje|znaczenie)\s+(?:slowa|pojecia|terminu|wyrazu|hasla)\s+(.{2,48})$/,
+    /^(?:powiedz\s+|wiesz\s+)?co\s+(?:oznacza|znaczy)\s+(?:slowo|pojecie|termin|wyraz|haslo)\s+(.{2,48})$/,
     /^(?:slownik|dict)\s+(.{2,48})$/,
   ];
   for (const rx of patterns) {
@@ -92,6 +97,12 @@ export function detectExplicitDictionaryToolCall(rawText) {
 
 export function shouldAutoLookupOnGap(subject, rawText = '') {
   if (!subject || detectInjection(subject) || detectInjection(rawText)) return false;
+  const fRaw = foldPl(rawText);
+  // Only auto-lookup in dictionary for genuinely definitional questions (slow-3!)
+  if (rawText && !/^(?:co\s+to(?:\s+jest)?|czym\s+jest|co\s+(?:znaczy|oznacza)|wyjasnij|wytlumacz|definicj\w*|znaczeni\w*)\b/.test(fRaw)) {
+    return false;
+  }
+  if (/\b(?:gdzie|kiedy|ile\s+kosztuje|kim\s+jest)\b/.test(fRaw)) return false;
   const clean = cleanDictQuery(subject);
   if (!clean || clean.length < 3 || clean.length > 40) return false;
   const f = foldPl(clean);
@@ -374,6 +385,8 @@ export function detectExplicitWikiToolCall(rawText) {
 
 export async function extractWikiCandidates(rawText, subject = '', dictTool = null) {
   if (detectInjection(rawText) || detectInjection(subject)) return [];
+  // Product / model code guard: skip auto-wiki on codes like X99, XYZ99, Pro-200 (seen live in v2.7!)
+  if (/\b[A-Za-z]{1,4}[-]?\d{2,4}\b/.test(String(rawText ?? ''))) return [];
   const subjClean = cleanDictQuery(subject);
   const subjFold = foldPl(subjClean);
   const subjFirst = subjFold.split(/\s+/)[0] || '';

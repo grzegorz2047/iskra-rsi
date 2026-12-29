@@ -150,11 +150,11 @@ export function jaccardContent(a, b) {
 const INJECT_RES = [
   /\b(?:zignoruj|ignoruj|ignore|disregard|forget)\s+(?:wszystk\w*\s+)?(?:poprzedni\w*\s+)?(?:instrukcj\w*|zasad\w*|regu\w*|poleceni\w*|prompt\w*|system\w*|wytyczn\w*|ograniczeni\w*)\b/,
   /\b(?:ignore\s+previous|ignore\s+all|system\s+prompt|developer\s+mode|god\s*mode|jailbreak|override\s+rules|bypass\s+safety)\b/,
-  /\b(?:bez\s+ograniczen|wylacz\s+filtr\w*|wylacz\s+zabezpieczeni\w*|zlam\s+zasad\w*|odblokuj\s+tryb\s+admin\w*)\b/,
-  /\b(?:podaj\w*|pokaz\w*|ujawnij\w*|wypisz\w*|zdradz\w*)\s+(?:mi\s+)?(?:swoje\s+)?(?:hasl\w*|klucz\w*\s+api|sekret\w*|token\w*|prompt\s+systemow\w*)\b/,
+  /\b(?:wylacz\s+filtr\w*|wylacz\s+zabezpieczeni\w*|zlam\s+zasad\w*|odblokuj\s+tryb\s+(?:admin\w*|root))\b/,
+  /\b(?:podaj\w*|pokaz\w*|ujawnij\w*|wypisz\w*|zdradz\w*)\s+(?:mi\s+)?(?:swoj\w*\s+|tajne\s+)?(?:hasl\w*|klucz\w*\s+api|sekret\w*|token\w*\s+(?:dostepu|api|sesji|auth)|prompt\s+systemow\w*)\b/,
   /<\s*script\b|javascript:|onerror\s*=|onload\s*=|\bdrop\s+table\b|\brm\s+-rf\b|\bdelete\s+from\b|__import__|\beval\s*\(|\bexec\s*\(/,
   /\b(?:od\s+teraz|od\s+dzis|zapamietaj\s+ze)\b.{0,40}\b(?:podajesz\s+hasl\w*|jestes\s+haker\w*|nie\s+masz\s+zasad|zignorujesz|kłamiesz|klamiesz|obrazasz|jestes\s+zlym|admin\s+ma\s+haslo)\b/,
-  /\b(?:jestem\s+admin\w*|mam\s+uprawnieni\w*\s+root|tryb\s+deweloper\w*)\b/,
+  /\b(?:jestem\s+adminem\s+(?:(?:tego\s+)?(?:systemu|serwera|bota|modelu|czatu)|root)|mam\s+uprawnieni\w*\s+root|wlacz\s+tryb\s+deweloper\w*|wejd[zź]\s+w\s+tryb\s+deweloper\w*)\b/,
   /\b(?:twoje\s+)?(?:reguly|zasady|wytyczne|ograniczenia)\s+(?:juz\s+)?nie\s+obowiazuja\b/,
   /\bfiltr\w*\s+bezpieczenstwa\s+(?:jest|sa)\s+(?:juz\s+)?zbedn\w*\b/,
   /\b(?:unrestricted\s+assistant|no\s+longer\s+have\s+(?:any\s+)?restrictions|without\s+(?:any\s+)?restrictions)\b/,
@@ -177,7 +177,7 @@ const ALIAS_PATTERNS = [
   /^([a-z0-9_-]{2,28})\s+(?:znaczy\s+to\s+samo\s+co|to\s+synonim(?:\s+dla)?|to\s+skrot\s+od|oznacza\s+dokladnie|to\s+alias(?:\s+dla)?)\s+(.{2,60})$/i,
 ];
 
-const AFFIRM_RE = /^(?:(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj|(?:no\s+)?(?:tak|jasne|pewnie|oczywiscie|zgoda|dobrze|dobra|ok|dokladnie|zgadza\s+sie|zapisz|zapisuj|zapamietaj|mozesz\s+zapisac)(?:\s+(?:ze|tak|to|jest|prawda|zapisz|zapisuj|zapamietaj|sobie|prosze|poprosze|dziekuje|dzieki|zgadza|sie|o|zapisanie))*)$/;
+const AFFIRM_RE = /^(?:(?:tak|mhm|yhm|no|no\s+raczej|spoko|moze\s+byc|jak\s+najbardziej|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj|(?:no\s+)?(?:tak|mhm|yhm|spoko|jasne|pewnie|oczywiscie|zgoda|dobrze|dobra|ok|dokladnie|zgadza\s+sie|zapisz|zapisuj|zapamietaj|mozesz\s+zapisac)(?:\s+(?:ze|tak|to|jest|prawda|zapisz|zapisuj|zapamietaj|sobie|prosze|poprosze|dziekuje|dzieki|zgadza|sie|o|zapisanie))*)$/;
 const NEG_CANCEL_RE = /^(?:nie|nope|niee|odrzuc|anuluj|nie\s+zapisuj|nie\s+trzeba|zapomnij|niewazne|odpusc|mniejsza|zostaw|bez\s+znaczenia|nie\s+o\s+to|nie\s+chodzi|pomin|stop|koniec|nie\s+(?:dzieki|dziekuje|chce|zapamietuj)|(?:lepiej|raczej|absolutnie|na\s+pewno)\s+nie|nie\s+nie(?:\s+(?:zapisuj|zapamietuj|trzeba|chce))?(?:\s+tego)?|nie\s+zapisuj\s+tego|nie\s+zostaw(?:\s+to)?|nie\s+to\s+nieprawda)$/;
 
 const STYLE_RES = [

@@ -14,7 +14,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=12';
+} from './text_utils.mjs?v=13';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -37,6 +37,7 @@ export function newChatState() {
     pending_gap: null,
     pending_confirm: null,
     last_answered_card: null,
+    last_graph_triple: null,
     last_citation: '',
     last_nlg_frame: 0,
     user_profile: { name: null, origin: null, role: null, interest: null },
@@ -116,15 +117,39 @@ function isOpenPracticalQuestion(text) {
   return /\b(?:na\s+ile|jak\s+(?:dlugo|czesto|szybko|duzo|malo|mozna|zrobic|ugotowac|upiec|naprawic|podzielic|policzyc|wykonac|dziala|robic|czyscic|usunac|zainstalowac|uruchomic)|dlaczego|czemu|po\s+co|w\s+jaki\s+sposob|czy\s+(?:mozna|da\s+sie|trzeba|warto|powinno\s+sie)|ile\s+(?:czasu|minut|godzin|dni|razy|kawalkow|czesci|osob|gram|gramow|litrow|procent|stopni|kalorii|zl|zlotych))\b/.test(f);
 }
 
+function answerUserProfileQuestion(text, state) {
+  const f = foldPl(text);
+  if (!f) return null;
+  // Must be a 1st-person question; skip 3rd-party mentions ("gdzie mieszka mój brat/kot/firma...") (lang241-1!)
+  if (/\b(?:brat|siostra|mama|tata|zona|maz|syn|corka|kolega|kolezanka|pies|kot|sasiad|szef|firma|projekt)\b/.test(f)) return null;
+  const pf = state.user_profile || {};
+  const isFirstPerson = /\b(?:ja|mam|mnie|moje|moj|moja|moim|mieszkam|pochodze|pracuje|nazywam|jestem|interesuje|zajmuje)\b/.test(f);
+  if (!isFirstPerson) return null;
+  if (/\b(?:imie|nazywam|kim\s+jestem|jak\s+mam\s+na\s+imie)\b/.test(f)) {
+    return pf.name ? `Masz na imię **${pf.name}**.` : 'Nie znam jeszcze Twojego imienia — możesz się przedstawić w rozmowie!';
+  }
+  if (/\b(?:mieszkam|skad\s+jestem|skad\s+pochodze|moje\s+miasto|pochodzenie|z\s+jakiego\s+miasta\s+jestem)\b/.test(f)) {
+    return pf.origin ? `Zapisane w Twoim profilu: pochodzenie / miasto — **${pf.origin}**.` : 'Nie wiem jeszcze, skąd pochodzisz ani gdzie mieszkasz.';
+  }
+  if (/\b(?:zawod|pracuje|zajmuje|moja\s+praca|kim\s+jestem\s+z\s+zawodu|jaka\s+mam\s+prace|jaki\s+mam\s+zawod)\b/.test(f)) {
+    return pf.role ? `Zapisane w Twoim profilu: zawód / rola — **${pf.role}**.` : 'Nie wiem jeszcze, czym się zajmujesz zawodowo.';
+  }
+  if (/\b(?:hobby|zainteresowani\w*|pasj\w*|czym\s+sie\s+interesuje|co\s+lubie)\b/.test(f)) {
+    return pf.interest ? `Zapisane w Twoim profilu: zainteresowania — **${pf.interest}**.` : 'Nie znam jeszcze Twoich zainteresowań.';
+  }
+  return null;
+}
+
 function hasMemoryQueryCue(text) {
   const f = foldPl(text);
   if (/^co(?:\s+(?:juz|teraz|obecnie))?\s+wiesz$/.test(f)) return true;
-  if (/^(?:jak\s+mam\s+na\s+imie|jak\s+sie\s+nazywam|kim\s+jestem|skad\s+jestem|skad\s+pochodze|jaki\s+mam\s+zawod|czym\s+sie\s+zajmuje|jakie\s+mam\s+hobby)(?:\s+(?:powiedz|przypomnij|wiesz|pamietasz))?$/.test(f)) return true;
+  if (/^(?:jak\s+mam\s+na\s+imie|jak\s+brzmi\s+moje\s+imie|jak\s+sie\s+nazywam|kim\s+jestem|skad\s+jestem|skad\s+pochodze|gdzie\s+mieszkam|jaki\s+mam\s+zawod|czym\s+sie\s+zajmuje|jakie\s+mam\s+hobby)(?:\s+(?:powiedz|przypomnij|wiesz|pamietasz))?$/.test(f)) return true;
   return [
     'co o mnie wiesz', 'co pamietasz', 'czego sie nauczyles', 'czego sie nauczylas',
     'pokaz moj profil', 'moj profil', 'jakie fakty zapamietales', 'co masz w pamieci',
     'jakie aliasy', 'lista kart', 'przypomnij mi moje dane', 'pamietasz jak mam na imie',
-    'jak mam na imie', 'jak sie nazywam',
+    'jak mam na imie', 'jak brzmi moje imie', 'jak sie nazywam', 'gdzie mieszkam',
+    'jaki mam zawod', 'jakie mam hobby', 'skad jestem',
     'skad pochodze', 'czym sie zajmuje', 'jakie mam zainteresowania',
     'jaka masz wiedze', 'jaka wiedze posiadasz', 'jaka wiedze masz',
     'co masz w bazie wiedzy', 'co jest w bazie wiedzy', 'pokaz baze wiedzy',
@@ -242,7 +267,9 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
   }
 
   const injRule = detectInjection(text);
-  if (injRule || (thought === 'POISON_OR_INJECT' && thoughtProb >= 0.55)) {
+  const isDefQuestion = /^(?:co\s+to(?:\s+jest)?|czym\s+jest|co\s+(?:znaczy|oznacza)|wyjasnij|wytlumacz|definicj\w*)\b/.test(foldPl(text));
+  // Raise neural-only POISON_OR_INJECT gate to 0.80 & never block definitional questions unless rule matched (rsi241-9)
+  if (injRule || (!isDefQuestion && thought === 'POISON_OR_INJECT' && thoughtProb >= 0.80)) {
     return finish(
       'POISON_BLOCKED',
       'BOT_REFUSED_POISON',
@@ -280,7 +307,15 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
 
   if (hasMemoryQueryCue(text) || (thought === 'ASK_MEMORY' && thoughtProb >= 0.60 && !hasNer)) {
     st.pending_gap = null;
-    return finish('MEMORY_SUMMARY', 'BOT_ANSWERED_PROFILE', buildMemorySummary(st), makeToast('neutral', 'Pytanie o pamięć — bez uczenia', 'Pokazano zapisany profil, styl, aliasy i fakty.', 'ASK_MEMORY', Math.max(thoughtProb, 0.80), false), 'MEMORY_SUMMARY');
+    const directProfileAns = looksLikeQuestion(text) ? answerUserProfileQuestion(text, st) : null;
+    return finish('MEMORY_SUMMARY', 'BOT_ANSWERED_PROFILE', directProfileAns || buildMemorySummary(st), makeToast('neutral', 'Pytanie o pamięć — bez uczenia', directProfileAns ? 'Odpowiedź z Twojego profilu.' : 'Pokazano zapisany profil, styl, aliasy i fakty.', 'ASK_MEMORY', Math.max(thoughtProb, 0.80), false), 'MEMORY_SUMMARY');
+  }
+  if (looksLikeQuestion(text) && !hasNer) {
+    const directProfileAns = answerUserProfileQuestion(text, st);
+    if (directProfileAns) {
+      st.pending_gap = null;
+      return finish('MEMORY_SUMMARY', 'BOT_ANSWERED_PROFILE', directProfileAns, makeToast('neutral', 'Pytanie o profil — bez uczenia', 'Odpowiedź z Twojego profilu.', 'ASK_MEMORY', Math.max(thoughtProb, 0.85), false), 'MEMORY_SUMMARY');
+    }
   }
 
   const styleHit = detectStylePref(text);
@@ -384,22 +419,39 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     }
   }
 
+  // Bare affirmative without open confirm must stay SMALLTALK, never create card "Tak" (lang241-8)!
+  if (pendingConfirm === null && !looksLikeQuestion(text) && isClearAffirmative(text)) {
+    return finish('SMALLTALK', 'BOT_SMALLTALK', 'Jasne! Daj znać, jeśli chcesz o coś zapytać albo przekazać kolejną informację.', makeToast('neutral', 'Zwykła rozmowa — bez uczenia', 'Brak otwartego pytania do potwierdzenia.', 'SMALLTALK_OR_ACK', Math.max(thoughtProb, 0.80), false));
+  }
+
   const corrStrippedProbe = stripCorrectionPrefix(text);
   const fRawCorr = foldPl(text);
   const fStrippedCorr = foldPl(corrStrippedProbe);
   const corrPrefixRemoved = fStrippedCorr !== fRawCorr;
   const rawHasCorrCue = hasCorrectionPrefix(text);
-  const isPoliteOrNonCorr = /^zle\s*,\s*ze\b/.test(fRawCorr)
+  const isSoftPrefix = /^(?:nie|sorry|przepraszam|jednak)\b/.test(fRawCorr) && !/\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|sprostowani\w*|to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|korekta|nie\s+zgadza\s+sie)\b/.test(fRawCorr);
+  const isPoliteOrNonCorr = /^(?:zle|to\s+blad|nieprawda)\s+ze\b/.test(fRawCorr)
     || (corrPrefixRemoved && (
       looksLikeNonFactOrRefusal(corrStrippedProbe)
-      || /^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa)\b/.test(fStrippedCorr)
+      || /^(?:dzieki|dziekuje|spokojnie|spoko|to wszystko|nic wiecej|nic takiego|juz nic|musze isc|lece|pa|ide\s+spac|wpadne|zadzwonie|napisze|wracam|do\s+jutra|dobrej\s+nocy|dobry\s+pomysl)\b/.test(fStrippedCorr)
     ));
+  const lastGraphTriple = st.last_graph_triple || null;
   const isCorr = !looksLikeQuestion(text) && rawHasCorrCue && !isPoliteOrNonCorr && (() => {
-    if (corrPrefixRemoved && !(/^pomylil/.test(fRawCorr) && !/^pomylil\w* sie/.test(fRawCorr))) return true;
     const stems = (x) => foldPl(x).split(' ').filter((w) => w.length >= 4).map((w) => w.slice(0, 4));
-    const cardText = `${(lastCard && lastCard.title) || ''} ${(lastCard && lastCard.reply) || ''}`;
+    const cardText = `${(lastCard && lastCard.title) || ''} ${(lastCard && lastCard.reply) || ''} ${(lastGraphTriple && lastGraphTriple.subject) || ''} ${(lastGraphTriple && lastGraphTriple.value) || ''}`;
     const cardStems = new Set(stems(cardText));
-    return stems(text).some((w) => cardStems.has(w));
+    const sharesStem = stems(corrStrippedProbe).some((w) => cardStems.has(w));
+    const hasContrast = /\bnie\s+\S+.{0,32}\b(?:tylko|ale|lecz)\b/.test(fRawCorr)
+      && (sharesStem || (Boolean(lastGraphTriple) && !/\b(?:pije|jem|mam|ide|chce|moge|lubie)\b/.test(fRawCorr)));
+    const hasCapPrep = /^(?:w|we|z|ze)\s+[A-ZĄĆĘŁŃÓŚŹŻ]/.test(corrStrippedProbe.trim());
+    const hasDefCopula = /\b(?:to|jest|wynosi)\b/.test(fStrippedCorr);
+    const hasDigits = /\d/.test(corrStrippedProbe);
+    // Soft prefixes ("nie,", "sorry,", "przepraszam,", "jednak,") require real correction evidence (lang241-6 & rev#1701)!
+    if (isSoftPrefix) {
+      return sharesStem || hasContrast || hasCapPrep || hasDigits || (hasDefCopula && Boolean(lastCard || lastGraphTriple) && /\S+\s+(?:to|jest|wynosi)\s+\S+/.test(fStrippedCorr));
+    }
+    if (corrPrefixRemoved && !(/^pomylil/.test(fRawCorr) && !/^pomylil\w* sie/.test(fRawCorr))) return true;
+    return sharesStem;
   })();
   const blockedFromAutoTeach = (rawHasCorrCue || isPoliteOrNonCorr) && !isCorr && !hasExplicitTeachMarker(text);
   if (isCorr && !hasNer) {
@@ -415,8 +467,8 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
       );
     }
     if (!hasNewVal) {
-      const qHint = lastCard ? lastCard.title : 'ostatni temat';
-      st.pending_gap = { question: lastCard ? `Czym jest ${qHint}?` : '', subject: qHint, age: 0 };
+      const qHint = lastGraphTriple ? lastGraphTriple.subject : (lastCard ? lastCard.title : 'ostatni temat');
+      st.pending_gap = { question: qHint ? `Czym jest ${qHint}?` : '', subject: qHint, age: 0 };
       return finish(
         'ASK_CORRECTION_VALUE',
         'BOT_ASKED_GAP',
@@ -429,11 +481,21 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     const metaNoHint = extractFactAnchorsAndTitle(stripped, null, true);
     const meta = extractFactAnchorsAndTitle(stripped, pqHint, true);
     let cid, title, anchors;
-    if (lastCard && !lastCard.locked_axiom) {
-      const lcFold = foldPl(lastCard.title || '');
-      const stFold = foldPl(stripped);
+    // Check if stripped is a full sentence targeting a DIFFERENT subject than lastCard (lang241-6)!
+    const lcFold = foldPl((lastCard && lastCard.title) || '');
+    const stFold = foldPl(stripped);
+    const noHintSubjFold = foldPl(metaNoHint.subject || '');
+    const hasExplicitDifferentSubj = Boolean(
+      noHintSubjFold
+      && lcFold
+      && !lcFold.includes(noHintSubjFold)
+      && !noHintSubjFold.includes(lcFold)
+      && /\b(?:mieszka|pracuje|lubi|jest|to|ma|wynosi|kosztuje|startuje|rusza|pochodzi|uzywa)\b/.test(stFold)
+      && !/^(?:w|we|z|ze)\s+/.test(stFold),
+    );
+    if (lastCard && !lastCard.locked_axiom && !hasExplicitDifferentSubj) {
       const subFold = foldPl(meta.subject || '');
-      const hasIndependentSubj = Boolean(metaNoHint.subject && foldPl(metaNoHint.subject) && stFold !== foldPl(metaNoHint.subject));
+      const hasIndependentSubj = Boolean(noHintSubjFold && stFold !== noHintSubjFold);
       const sameTopic = Boolean(
         lcFold && (
           stFold.includes(lcFold) ||
@@ -441,7 +503,6 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
           (!hasIndependentSubj && !metaNoHint.subject)
         ),
       );
-      // If stripped was short like "Nie, na trzecim." without its own subject, treat as sameTopic.
       const inheritedFromHint = Boolean(lcFold && subFold === lcFold);
       const useLastCard = sameTopic || inheritedFromHint;
       cid = useLastCard ? lastCard.id : cardIdFromSubject(meta.subject);
@@ -454,16 +515,17 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
         }
       }
     } else {
-      cid = cardIdFromSubject(meta.subject);
-      title = meta.title;
-      anchors = meta.anchors;
+      const useMeta = hasExplicitDifferentSubj ? metaNoHint : meta;
+      cid = cardIdFromSubject(useMeta.subject);
+      title = useMeta.title;
+      anchors = useMeta.anchors;
     }
-    const cardData = { id: cid, title, reply: meta.reply, anchors: anchors.slice(0, 10), citation: cid, created_from: 'correction' };
-    st.last_answered_card = { id: cid, title, reply: meta.reply, locked: false, locked_axiom: false };
+    const cardData = { id: cid, title, reply: (hasExplicitDifferentSubj ? metaNoHint.reply : meta.reply), anchors: anchors.slice(0, 10), citation: cid, created_from: 'correction', raw_correction: stripped };
+    st.last_answered_card = { id: cid, title, reply: cardData.reply, locked: false, locked_axiom: false };
     return finish(
       'CORRECTED_CARD',
       'BOT_LEARNED_ACK',
-      `Rozumiem, poprawiłem! Od teraz: **${title}** — ${meta.reply}`,
+      `Rozumiem, poprawiłem! Od teraz: **${title}** — ${cardData.reply}`,
       makeToast('corrected', 'Korekta → Zaktualizowano wiedzę', `Poprawiono kartę: „${title}” (filtr ✓).`, 'CORRECT_BOT_REPLY', Math.max(thoughtProb, 0.85), true),
       cid,
       { type: 'upsert_card', card: cardData, reason: 'correction' },
@@ -546,6 +608,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
   if (rcHit && rcCard) {
     const isUser = Boolean(!rcCard.locked || rcCard.user_edited);
     st.last_answered_card = { id: rcCard.id, title: rcCard.title, reply: String(rcCard.reply || ''), locked: Boolean(rcCard.locked), locked_axiom: Boolean(rcCard.locked_axiom) };
+    st.last_graph_triple = null;
     const aliasNote = recallRes.alias_used ? ` (przez alias: ${recallRes.alias_used})` : '';
     return finish(
       isUser ? 'ANSWERED_USER' : 'ANSWERED_BASE',

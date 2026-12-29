@@ -56,7 +56,7 @@ POS_MAP = {
 }
 
 _SKIP_GLOSS_RE = re.compile(
-    r"^(?:zob\.?|zobacz|por\.?|forma\s+(?:odmienna|żeńska|męska|wyższa|najwyższa|czasownika|rzeczownika|przymiotnika|dopełniacza|celownika|biernika|narzędnika|miejscownika|wołacza|mnoga|pojedyncza)|"
+    r"^(?:zob\.|zobacz\b|por\.|forma\s+(?:odmienna|żeńska|męska|wyższa|najwyższa|czasownika|rzeczownika|przymiotnika|dopełniacza|celownika|biernika|narzędnika|miejscownika|wołacza|mnoga|pojedyncza)|"
     r"lp\.?\s+od|lm\.?\s+od|l\.?\s*p\.?\s+od|l\.?\s*m\.?\s+od|imiesłów\s+|aspekt\s+(?:dokonany|niedokonany)\s+od|"
     r"zdrobnienie\s+od|zgrubienie\s+od|rzeczownik\s+odczasownikowy\s+od|przysłówek\s+od)",
     re.IGNORECASE,
