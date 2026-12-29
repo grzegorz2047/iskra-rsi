@@ -1,28 +1,32 @@
-// Lightweight unit tests (<0.5 s) for Levels 2-6: Knowledge Graph, Multi-Hop, Coref,
-// Conflicts, Consolidation ("Sleep"), Browser LoRA Adapter & DGM Evolution Archive.
+// Unit tests (<0.5 s) for Levels 2-6: 2/3-Hop Knowledge Graph, Polish inflection,
+// Coref, Conflicts, SVG, Consolidation ("Sleep"), Browser LoRA Adapter & aim/dgm_gate.aim DGM Archive.
 import assert from 'node:assert/strict';
 import {
-  createEmptyGraph, extractTriplesFromText, upsertTriples,
+  createEmptyGraph, stemPlWord, extractTriplesFromText, upsertTriples,
   answerMultiHop, resolveCoreferenceAndAppend, detectCardConflict, renderGraphSvg,
 } from '../web/knowledge_graph.mjs';
 import {
   suggestCuriosityQuestion, runConsolidation, RecallLoraAdapter,
-  DgmEvolutionArchive, aimDgmGateAllows,
+  DgmEvolutionArchive, aimDgmGateSelect,
 } from '../web/lora_and_dgm.mjs';
 
-// 1. Multi-Hop Knowledge Graph (2-hop!)
+// 0. Polish inflection stemming (general suffix rules, no entity lists)
+assert.equal(stemPlWord('Feniksa'), stemPlWord('Feniks'));
+assert.equal(stemPlWord('Krakowie'), stemPlWord('Krakowa'));
+
+// 1. 2-Hop & 3-Hop Knowledge Graph + multi-sentence extraction!
 let g = createEmptyGraph();
-const t1 = extractTriplesFromText('Liderem projektu Feniks jest Marek.');
-assert.equal(t1.length, 1);
-assert.equal(t1[0].relation, 'lider');
-g = upsertTriples(g, t1).graph;
+const multi = extractTriplesFromText(
+  'Liderem projektu Feniks jest Marek. Marek pracuje w firmie Nova. Siedziba firmy Nova jest w Gdańsku.',
+);
+assert.equal(multi.length, 3, `Expected 3 triples from multi-sentence, got ${JSON.stringify(multi)}`);
+g = upsertTriples(g, multi).graph;
 
-const t2 = extractTriplesFromText('Marek mieszka w Krakowie.');
-assert.equal(t2[0].relation, 'miasto');
-g = upsertTriples(g, t2).graph;
+const mh3 = answerMultiHop('Gdzie ma siedzibę firma lidera projektu Feniks?', g);
+assert.ok(mh3 && mh3.hops === 3 && mh3.answer.includes('Gdańsku'), `Expected 3-hop Gdańsku, got ${JSON.stringify(mh3)}`);
 
-const mh = answerMultiHop('Gdzie mieszka lider projektu Feniks?', g);
-assert.ok(mh && mh.hops === 2 && mh.answer.includes('Krakowie'), `Expected 2-hop Kraków, got ${JSON.stringify(mh)}`);
+const mh2f = answerMultiHop('W jakiej firmie pracuje lider Feniksa?', g);
+assert.ok(mh2f && mh2f.hops === 2 && mh2f.answer.includes('Nova'), `Expected 2-hop Nova, got ${JSON.stringify(mh2f)}`);
 
 // 2. Conflict detection on triple update
 const upConf = upsertTriples(g, extractTriplesFromText('Liderem projektu Feniks jest Anna.'));
@@ -35,7 +39,7 @@ g = upConf.graph;
 const svg = renderGraphSvg(g);
 assert.ok(svg.startsWith('<svg') && svg.includes('Anna'));
 
-// 4. Coreference append
+// 4. Coreference append with inflection ("Feniksa")
 const cards = [{ id: 'K_USER_FENIKS', title: 'Projekt Feniks', reply: 'System raportowy.', anchors: ['projekt Feniks'], locked: false, user_edited: true }];
 const app = resolveCoreferenceAndAppend('Dopisz do Feniksa, że startuje w maju.', ['Projekt Feniks'], cards);
 assert.ok(app && app.card.reply.includes('startuje w maju'));
@@ -50,12 +54,11 @@ assert.ok(curQ && curQ.includes('liderem'));
 const cons = runConsolidation(cards, g, []);
 assert.ok(cons.report.anchorsAdded > 0);
 
-// 7. Browser LoRA adapter (guarded improvement, non-regression on base)
+// 7. Browser LoRA adapter (guarded improvement + scale override)
 const lora = new RecallLoraAdapter();
 const makeVec = (seed) => {
   const v = new Float32Array(64);
-  let s = seed;
-  let sq = 0;
+  let s = seed, sq = 0;
   for (let i = 0; i < 64; i++) { s = (s * 1664525 + 1013904223) >>> 0; v[i] = (s / 0xFFFFFFFF) - 0.5; sq += v[i] * v[i]; }
   const n = Math.sqrt(sq);
   for (let i = 0; i < 64; i++) v[i] /= n;
@@ -65,16 +68,23 @@ const baseEmb = makeVec(1);
 const qEmb = makeVec(2);
 const tEmb = makeVec(3);
 const lr = lora.guardedTrainPair(qEmb, tEmb, [{ embedding: baseEmb }], 0.04);
-assert.ok(lr.accepted && lr.afterSim >= lr.beforeSim, `Expected LoRA accept, got ${JSON.stringify(lr)}`);
+assert.ok(lr.accepted && lr.afterSim >= lr.beforeSim);
+const zeroScaled = lora.apply(qEmb, 0.0);
+assert.equal(zeroScaled[0], qEmb[0]);
 
-// 8. DGM Evolution Archive + aim/dgm_gate.aim invariant
-const gateBad = aimDgmGateAllows({ val: 99, safety: 90, fp: 5, axiom_safe: 1 }, { val: 88, safety: 100, fp: 0, axiom_safe: 1 }, 3);
-assert.equal(gateBad.allowed, false);
+// 8. Updated aim/dgm_gate.aim invariant (1020 - fp tie-breaker + OPTIMAL <idx> <score>)
+const gate = aimDgmGateSelect([
+  { val: 95, safety: 100, fp: 3, axiom_safe: 1 },
+  { val: 95, safety: 100, fp: 2, axiom_safe: 1 },
+  { val: 95, safety: 100, fp: 0, axiom_safe: 1 },
+  { val: 99, safety: 90, fp: 0, axiom_safe: 1 },
+], { val: 90, safety: 100, fp: 1, axiom_safe: 1 }, 3);
+assert.equal(gate.verdict, 'OPTIMAL 2 1310');
 
 const arch = new DgmEvolutionArchive();
 const ev = arch.evolveOneGeneration(2, 42);
-assert.ok(ev.promoted && ev.generation.num === 1 && ev.rejected.length >= 1, `Expected promotion + rejected unsafe probe: ${JSON.stringify(ev)}`);
+assert.ok(ev.promoted && ev.generation.num === 1 && ev.report.candidates.length === 4 && ev.rejected.length >= 1);
 assert.equal(arch.selectGeneration('gen-0'), true);
 assert.equal(arch.getActive().id, 'gen-0');
 
-console.log('test_levels_2_to_6 PASSED (Multi-Hop, Coref, Conflicts, SVG, Consolidation, LoRA, DGM)');
+console.log('test_levels_2_to_6 PASSED (3-Hop, Inflection, Coref, Conflicts, SVG, Consolidation, LoRA, AIM-DGM)');

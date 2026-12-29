@@ -96,11 +96,12 @@ function dot(a, b) {
   return s;
 }
 
-function scoreCards(qEmb, qFeat, qFold, cards, threshold, minMargin) {
+function scoreCards(qEmb, qFeat, qFold, cards, threshold, minMargin, hybridAlpha = 0.5) {
   if (!cards || !cards.length) {
     return { hit: false, card: null, best_card: null, top1: 0, top2: 0, margin: 0, exact: false, is_user: false, locked_axiom: false, scores: [] };
   }
   const qShortOk = qFold.length >= 2;
+  const ha = Math.max(0.0, Math.min(1.0, Number(hybridAlpha ?? 0.5)));
   const arr = [];
   for (let i = 0; i < cards.length; i++) {
     const c = cards[i];
@@ -115,8 +116,8 @@ function scoreCards(qEmb, qFeat, qFold, cards, threshold, minMargin) {
       }
     }
     const sim = exact
-      ? Math.max(0.95, 0.5 * embSim + 0.5 * featSim)
-      : (isUser ? 0.5 * embSim + 0.5 * featSim : embSim);
+      ? Math.max(0.95, ha * embSim + (1 - ha) * featSim)
+      : (isUser ? ha * embSim + (1 - ha) * featSim : embSim);
     arr.push({ sim, idx: i, exact });
   }
   arr.sort((a, b) => (b.exact ? 1 : 0) - (a.exact ? 1 : 0) || (b.sim - a.sim));
@@ -188,18 +189,33 @@ export class IskraRecall {
     return data;
   }
 
-  async retrieve(query, aliases = null) {
+  async retrieve(query, aliases = null, opts = null) {
+    const threshold = opts?.threshold ?? this.threshold;
+    const minMargin = opts?.minMargin ?? this.minMargin;
+    const hybridAlpha = opts?.hybridAlpha ?? 0.5;
+    const lora = opts?.lora || null;
+    const loraScale = Number(opts?.loraScale ?? (lora?.scale ?? 0));
+
     const qFeat = extractRetrieverFeatures(query);
-    const qEmb = await this.encode(qFeat);
-    const resOrig = scoreCards(qEmb, qFeat, foldPl(query), this.cards, this.threshold, this.minMargin);
+    const qEmbRaw = await this.encode(qFeat);
+    const loraActive = Boolean(lora && lora.updates > 0 && loraScale > 0);
+    const qEmb = loraActive ? lora.apply(qEmbRaw, loraScale) : qEmbRaw;
+
+    const resRaw = loraActive ? scoreCards(qEmbRaw, qFeat, foldPl(query), this.cards, threshold, minMargin, hybridAlpha) : null;
+    const resOrig = scoreCards(qEmb, qFeat, foldPl(query), this.cards, threshold, minMargin, hybridAlpha);
     resOrig.alias_used = null;
+    resOrig.lora_applied = loraActive;
+    resOrig.lora_delta = resRaw ? Number((resOrig.top1 - resRaw.top1).toFixed(4)) : 0;
 
     const { expanded, aliasUsed } = expandWithAliases(query, aliases);
     if (aliasUsed) {
       const eFeat = extractRetrieverFeatures(expanded);
-      const eEmb = await this.encode(eFeat);
-      const resExp = scoreCards(eEmb, eFeat, foldPl(expanded), this.cards, this.threshold, this.minMargin);
+      const eEmbRaw = await this.encode(eFeat);
+      const eEmb = loraActive ? lora.apply(eEmbRaw, loraScale) : eEmbRaw;
+      const resExp = scoreCards(eEmb, eFeat, foldPl(expanded), this.cards, threshold, minMargin, hybridAlpha);
       resExp.alias_used = aliasUsed;
+      resExp.lora_applied = loraActive;
+      resExp.lora_delta = resOrig.lora_delta;
       if ((resExp.hit && !resOrig.hit) || (resExp.top1 > resOrig.top1 + 0.02)) {
         return resExp;
       }

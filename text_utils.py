@@ -406,6 +406,8 @@ def extract_fact_anchors_and_title(
     reply = cleaned
     if reply and reply[-1] not in ".!?":
         reply = reply + "."
+    if reply:
+        reply = reply[0].upper() + reply[1:]
 
     # Try to split "SUBJECT to/jest/ma/odbywa sie VALUE"
     subject = ""
@@ -431,10 +433,14 @@ def extract_fact_anchors_and_title(
         subject = pq_subj or subject
         short_ans = cleaned.rstrip(".!?")
         if pq_subj and fold_pl(pq_subj) not in fold_pl(short_ans):
-            reply = f"{pq_subj}: {short_ans}."
-            # Normalize leading lowercase verb phrase like "To nasz system..."
+            subj_cap = pq_subj[0].upper() + pq_subj[1:]
             if re.match(r"^to\s+", _fold_for_regex_keep_len(short_ans)):
-                reply = f"{pq_subj} — {short_ans}."
+                body = short_ans[0].lower() + short_ans[1:]
+                reply = f"{subj_cap} — {body}."
+            else:
+                reply = f"{subj_cap}: {short_ans}."
+        elif short_ans:
+            reply = short_ans[0].upper() + short_ans[1:] + "."
 
     if not subject:
         ct = content_tokens(cleaned)

@@ -129,7 +129,9 @@ function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes) {
+export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, policyOpts = null) {
+  const tier1Conf = Number(policyOpts?.tier1_conf ?? TIER1_CONF);
+  const tier2Conf = Number(policyOpts?.tier2_conf ?? TIER2_CONF);
   const st = deepClone(prevState || newChatState());
   const text = String(rawText ?? '').trim();
   const thought = String(pragRes?.thought ?? 'SMALLTALK_OR_ACK');
@@ -390,7 +392,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes) {
     const meta = extractFactAnchorsAndTitle(text, null);
     const cid = cardIdFromSubject(meta.subject);
     const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'spontaneous_teach' };
-    if (hasExplicitTeachMarker(text) || autoConf >= TIER1_CONF) {
+    if (hasExplicitTeachMarker(text) || autoConf >= tier1Conf) {
       st.last_answered_card = { id: cid, title: meta.title, locked: false, locked_axiom: false };
       const pct = Math.round(Math.max(autoConf, hasExplicitTeachMarker(text) ? 0.85 : autoConf) * 100);
       return finish(
@@ -402,7 +404,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes) {
         { type: 'upsert_card', card: cardData, reason: 'spontaneous_teach' },
       );
     }
-    if (autoConf >= TIER2_CONF) {
+    if (autoConf >= tier2Conf) {
       st.pending_confirm = cardData;
       return finish(
         'CONFIRM_ASK',

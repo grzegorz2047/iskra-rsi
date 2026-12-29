@@ -331,6 +331,7 @@ export function extractFactAnchorsAndTitle(rawText, pendingQuestion = null) {
   if (!cleaned) cleaned = foldPreservingText(rawText);
   let reply = cleaned;
   if (reply && !'.!?'.includes(reply[reply.length - 1])) reply += '.';
+  if (reply) reply = reply[0].toUpperCase() + reply.slice(1);
 
   let subject = '';
   const colonIdx = cleaned.indexOf(':');
@@ -362,10 +363,15 @@ export function extractFactAnchorsAndTitle(rawText, pendingQuestion = null) {
     subject = pqSubj || subject;
     const shortAns = cleaned.replace(/[.!?]+$/, '');
     if (pqSubj && !foldPl(shortAns).includes(foldPl(pqSubj))) {
-      reply = `${pqSubj}: ${shortAns}.`;
+      const subjCap = pqSubj[0].toUpperCase() + pqSubj.slice(1);
       if (/^to\s+/.test(foldKeepLen(shortAns))) {
-        reply = `${pqSubj} — ${shortAns}.`;
+        const body = shortAns[0].toLowerCase() + shortAns.slice(1);
+        reply = `${subjCap} — ${body}.`;
+      } else {
+        reply = `${subjCap}: ${shortAns}.`;
       }
+    } else if (shortAns) {
+      reply = shortAns[0].toUpperCase() + shortAns.slice(1) + '.';
     }
   }
 

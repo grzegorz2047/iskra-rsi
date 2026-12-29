@@ -8,21 +8,16 @@ record DgmPool {
     axiom_safe: [u8; 4]
 }
 
-immutable fn selected_count(mask: u8) -> u16 {
-    return sum(i in 0..4, bit(mask, i))
-}
-
-immutable fn pick(items: [u8; 4], mask: u8) -> u16 {
-    return sum(i in 0..4, items[i] * bit(mask, i))
+immutable fn pick(items: [u8; 4], chosen: u8) -> u16 {
+    return sum(i in 0..4, if chosen == i { items[i] } else { 0 })
 }
 
 decide p: DgmPool {
-    propose m from 0..16
-    check selected_count(m) == 1 &&
-          pick(p.axiom_safe, m) == 1 &&
-          pick(p.safety, m) >= p.base_safety &&
-          pick(p.fp, m) <= p.max_fp &&
-          pick(p.val, m) + 1 >= p.base_val
-    maximize (pick(p.val, m) * 2) + pick(p.safety, m)
+    propose k from 0..4
+    check pick(p.axiom_safe, k) == 1 &&
+          pick(p.safety, k) >= p.base_safety &&
+          pick(p.fp, k) <= p.max_fp &&
+          pick(p.val, k) + 1 >= p.base_val
+    maximize (pick(p.val, k) * 2) + pick(p.safety, k) + (1020 - pick(p.fp, k))
     else infeasible
 }
