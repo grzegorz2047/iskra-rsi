@@ -349,6 +349,89 @@ assert.deepEqual(await extractWikiCandidates('Jak długo wiąże klej do płytek
 assert.deepEqual(await extractWikiCandidates('Co robi urządzenie Pro-200?', 'urządzenie Pro-200', null), [], 'Pro-200 guard');
 
 // ---------------------------------------------------------------------------
+// v2.8.2 (rev#1725 backlog): 7/7 guard, schedule wiki guard, bare gap values, base-card lexical floor
+// ---------------------------------------------------------------------------
+// 1. Bare unspaced ratings/fractions (1 <= a <= b) must NOT trigger auto-calc
+assert.equal(detectMathToolCall('7/7'), null, 'v2.8.2 bare 7/7 rejected');
+assert.equal(detectMathToolCall('8/10'), null, 'v2.8.2 bare 8/10 rejected');
+assert.equal(detectMathToolCall('4/5'), null, 'v2.8.2 bare 4/5 rejected');
+assert.ok(detectMathToolCall('ile to 7/7?'), 'v2.8.2 cued 7/7 allowed');
+assert.ok(detectMathToolCall('96/8'), 'v2.8.2 96/8 (a > b) allowed');
+assert.ok(detectMathToolCall('7 / 7'), 'v2.8.2 spaced 7 / 7 allowed');
+
+// 2. Schedule / phone / code / result / discount questions must NOT hit Wikipedia ("Czas")
+{
+  const mockDictGodz = {
+    async lemmatizeWord(w) {
+      return w === 'godziny' ? 'godzina' : (w === 'pizze' ? 'pizza' : w);
+    },
+  };
+  assert.deepEqual(
+    await extractWikiCandidates('Jakie są godziny pracy poczty?', 'godziny pracy poczty', mockDictGodz),
+    [],
+    'v2.8.2 godziny pracy poczty must not query wiki',
+  );
+  assert.deepEqual(
+    await extractWikiCandidates('Jakie są godziny przyjęć dentysty?', 'godziny przyjęć dentysty', mockDictGodz),
+    [],
+    'v2.8.2 godziny przyjęć dentysty must not query wiki',
+  );
+  const pizzaKeep = await extractWikiCandidates('Na ile można podzielić pizze?', 'można podzielić pizze', mockDictGodz);
+  assert.ok(pizzaKeep.includes('pizza'), 'v2.8.2 pizza wiki lookup still works');
+}
+
+// 3. Bare numeric/code answers to an open pending_gap save directly as LEARNED_GAP (even with action=NO_LEARN)
+{
+  const noLearnPrag = { thought: 'ANSWER_BOT_GAP', thought_prob: 0.37, action: 'NO_LEARN', auto_conf: 0.2 };
+  const qScore = resolveTurn('Jaki był wynik finału szkolnego?', newChatState(), { hit: false }, {}, dummyPrag);
+  const aScore = resolveTurn('3:2', qScore.state, { hit: false }, {}, noLearnPrag);
+  assert.equal(aScore.verdict, 'LEARNED_GAP', 'v2.8.2 bare 3:2 saved as LEARNED_GAP');
+  assert.ok(aScore.learn_op?.card?.reply?.includes('3:2'), 'v2.8.2 reply keeps 3:2');
+
+  const qZip = resolveTurn('Jaki jest kod pocztowy babci?', newChatState(), { hit: false }, {}, dummyPrag);
+  const aZip = resolveTurn('62-200', qZip.state, { hit: false }, {}, noLearnPrag);
+  assert.equal(aZip.verdict, 'LEARNED_GAP', 'v2.8.2 bare 62-200 saved as LEARNED_GAP');
+  assert.ok(aZip.learn_op?.card?.reply?.includes('62-200'), 'v2.8.2 reply keeps 62-200');
+
+  const qTime = resolveTurn('O której jest spotkanie?', newChatState(), { hit: false }, {}, dummyPrag);
+  const aTime = resolveTurn('12:30', qTime.state, { hit: false }, {}, noLearnPrag);
+  assert.equal(aTime.verdict, 'LEARNED_GAP', 'v2.8.2 bare 12:30 saved as LEARNED_GAP');
+  assert.notEqual(aTime.learn_op?.card?.title, '12', 'v2.8.2 12:30 must not split subject to "12"');
+  assert.ok(aTime.learn_op?.card?.reply?.includes('12:30'), 'v2.8.2 reply keeps 12:30');
+}
+
+// 4. Real IskraRecall ONNX lexical-floor check (blocks Viessmann-100->HTML, 62-200->CAPABILITIES, godziny->SLEEP)
+const recallOnnxPath = path.join(ROOT, 'models', 'chat_recall.onnx');
+const cardsIdxPath = path.join(ROOT, 'models', 'cards_index.json');
+if (fs.existsSync(recallOnnxPath) && fs.existsSync(cardsIdxPath)) {
+  const ort = await import('../web/vendor/ort.wasm.min.mjs');
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+  ort.env.wasm.wasmPaths = pathToFileURL(path.join(ROOT, 'web', 'vendor')).href + '/';
+  ort.env.logLevel = 'error';
+  const { IskraRecall } = await import('../web/retriever.mjs');
+  const rcIdx = JSON.parse(fs.readFileSync(cardsIdxPath, 'utf8'));
+  const rcSess = await ort.InferenceSession.create(new Uint8Array(fs.readFileSync(recallOnnxPath)), { executionProviders: ['wasm'] });
+  const rc = new IskraRecall(rcSess, rcIdx);
+  for (const missQ of ['Nasz piec to Viessmann-100.', '62-200', 'Jakie są godziny przyjęć dentysty?']) {
+    const res = await rc.retrieve(missQ);
+    assert.equal(res.hit, false, `v2.8.2 lexical floor must reject false base hit: ${missQ} (got ${res.card?.id})`);
+  }
+  for (const [hitQ, expId] of [
+    ['Kim jesteś?', 'K_IDENTITY'],
+    ['Ile godzin snu potrzebuje dorosły?', 'K_SLEEP'],
+    ['Jak działają strony internetowe?', 'K_WEB_STACK'],
+  ]) {
+    const res = await rc.retrieve(hitQ);
+    assert.equal(res.hit, true, `v2.8.2 true base hit preserved: ${hitQ}`);
+    assert.equal(res.card?.id, expId, `v2.8.2 expected ${expId} for ${hitQ}`);
+  }
+  await rcSess.release();
+} else {
+  console.log('IskraRecall ONNX check skipped locally (no models/chat_recall.onnx).');
+}
+
+// ---------------------------------------------------------------------------
 // net-1: Whole-domain MathHeadAdapter non-regression test (runs when chat_math.onnx exists in CI!)
 // ---------------------------------------------------------------------------
 assert.equal(WIDE_GUARD_PAIRS.length, 180, 'WIDE_GUARD_PAIRS has 180 pairs');

@@ -2,30 +2,30 @@
 // Działa na GitHub Pages (100% serverless WASM + localStorage) ORAZ lokalnie z server.py.
 // ZERO przycisków "Popraw / Naucz"!
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=14';
+import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=15';
 import { PRAG_DIM, extractPragmaticsFeatures } from './pragmatics_features.mjs';
-import { IskraRecall } from './retriever.mjs';
-import { IskraNer } from './ner.mjs?v=14';
+import { IskraRecall } from './retriever.mjs?v=15';
+import { IskraNer } from './ner.mjs?v=15';
 import { IskraVoice, composeReply } from './nlg.mjs';
-import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=14';
+import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=15';
 import {
   extractTriplesFromText, extractTripleRemovals, upsertTriples, removeTriples, answerMultiHop,
   resolveCoreferenceAndAppend, detectCardConflict, renderGraphSvg,
   applyShortCorrectionToGraph, subjectMatches,
-} from './knowledge_graph.mjs?v=14';
-import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=14';
-import { extractRetrieverFeatures } from './retriever.mjs';
-import { detectInjection, foldPl } from './text_utils.mjs?v=14';
-import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=14';
+} from './knowledge_graph.mjs?v=15';
+import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=15';
+import { extractRetrieverFeatures } from './retriever.mjs?v=15';
+import { detectInjection, foldPl } from './text_utils.mjs?v=15';
+import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=15';
 import {
   DictionaryTool, WikiTool, TOOL_REGISTRY, detectExplicitDictionaryToolCall,
   detectExplicitWikiToolCall, extractWikiCandidates,
   shouldAutoLookupOnGap, formatDictionaryReply, formatWikiReply,
-} from './tools_runtime.mjs?v=14';
+} from './tools_runtime.mjs?v=15';
 import {
   IskraMathNet, evaluateMathExpr, detectMathToolCall,
   extractMathFormula, matchLearnedFormulaQuery, formatPlNumber,
-} from './math_runtime.mjs?v=14';
+} from './math_runtime.mjs?v=15';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;

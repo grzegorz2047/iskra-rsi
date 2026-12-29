@@ -3,11 +3,11 @@
 // użytkownika + recall_sig (app-6), obsługę błędów localStorage i scalanie kart przeglądarki (app-5),
 // pełny snapshot (karty, aliasy, profil, styl, graf, LoRA, DGM) dla każdej mutacji (app-3, rsi-6)
 // oraz twardą ochronę aksjomatów (rsi-4).
-import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=14';
-import { extractRetrieverFeatures } from './retriever.mjs';
-import { createEmptyGraph, extractTriplesFromText, upsertTriples, removeTriples, subjectMatches } from './knowledge_graph.mjs?v=14';
-import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=14';
-import { MathHeadAdapter, validateFormulaObject, validateMathAdapterData } from './math_runtime.mjs?v=14';
+import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=15';
+import { extractRetrieverFeatures } from './retriever.mjs?v=15';
+import { createEmptyGraph, extractTriplesFromText, upsertTriples, removeTriples, subjectMatches } from './knowledge_graph.mjs?v=15';
+import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=15';
+import { MathHeadAdapter, validateFormulaObject, validateMathAdapterData } from './math_runtime.mjs?v=15';
 
 const LS_KEY = 'iskra_rsi_state_v2';
 const LS_CORRUPT_KEY = 'iskra_rsi_state_v2_corrupt_backup';

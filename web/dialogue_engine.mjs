@@ -15,7 +15,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=14';
+} from './text_utils.mjs?v=15';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -356,9 +356,10 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     const isQ = looksLikeQuestion(text);
     const isSt = looksLikeSmalltalkShort(text);
     const isRefusal = looksLikeNonFactOrRefusal(text);
+    const isBareGapValue = /\d/.test(text) && text.length <= 64 && !isQ && !isSt && !isRefusal && !isClearNegative(text) && !isClearAffirmative(text);
     if (isQ || isSt || isRefusal) {
       st.pending_gap = null;
-    } else if (hasMeaningfulContent(text) && !hasNer && action !== 'NO_LEARN' && (thought === 'ANSWER_BOT_GAP' || (thought === 'TEACH_FACT_OR_DEF' && thoughtProb >= 0.45) || (Boolean(pendingGap.open_q) && text.trim().split(/\s+/).length >= 2))) {
+    } else if (!hasNer && (isBareGapValue || (hasMeaningfulContent(text) && action !== 'NO_LEARN' && (thought === 'ANSWER_BOT_GAP' || (thought === 'TEACH_FACT_OR_DEF' && thoughtProb >= 0.45) || (Boolean(pendingGap.open_q) && text.trim().split(/\s+/).length >= 2))))) {
       const pq = String(pendingGap.question || '');
       const isOpenGap = Boolean(pendingGap.open_q);
       st.pending_gap = null;
@@ -392,6 +393,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
         || /^(?:zwykle|najczesciej|okolo|ok|mozna|dzieli|gotuje|trwa|wynosi|potrzeba|nalezy|warto|zeby|bo|poniewaz|gdyz)\b/.test(ft)
       );
       const isDef = hasExplicitTeachMarker(text)
+        || isBareGapValue
         || isOpenAnswer
         || /^(?:to|jest to|sa to|oznacza|taki|taka|takie|rodzaj|gatunek|nazwa|system|narzedzie|program|aplikacja|urzadzenie|roslina|zwierze|ptak|ryba|drzewo|grzyb|ser|potrawa|gra|sport|miasto|wies|rzeka|gora|osoba|czlowiek)\b/.test(ft)
         || Boolean(subjStem && ft.startsWith(subjStem));

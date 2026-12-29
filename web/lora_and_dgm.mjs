@@ -1,7 +1,7 @@
 // Poziom 4+5+6: Aktywna ciekawość, Sen/Konsolidacja, adapter LoRA (64x8x64, eksperymentalny)
 // oraz ewaluator Darwin Gödel Machine (DGM) z prawdziwą bramką WebAssembly z aim/dgm_gate.aim.
-import { foldPl, THOUGHTS } from './text_utils.mjs?v=14';
-import { extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs?v=14';
+import { foldPl, THOUGHTS } from './text_utils.mjs?v=15';
+import { extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs?v=15';
 
 export function suggestCuriosityQuestion(subject, graph, enabled = true) {
   if (!enabled || !subject) return null;
@@ -471,16 +471,19 @@ export function evaluateGenomeReal(genome, evalBundle) {
     let best1 = -2;
     let best2 = -2;
     let bestCard = null;
+    let bestFeat = -2;
+    let bestIsUser = false;
     for (const c of (evalBundle.recallCards || [])) {
       const es = c.embedding ? dot(qEmb, c.embedding) : 0;
       const fs = c.feat_vec ? dot(qFeat, c.feat_vec) : es;
       const isUser = !c.locked || Boolean(c.user_edited);
       const sim = isUser ? (g.hybrid_alpha * es + (1 - g.hybrid_alpha) * fs) : es;
-      if (sim > best1) { best2 = best1; best1 = sim; bestCard = c; }
+      if (sim > best1) { best2 = best1; best1 = sim; bestCard = c; bestFeat = fs; bestIsUser = isUser; }
       else if (sim > best2) best2 = sim;
     }
     const margin = best1 - (best2 < -1 ? 0 : best2);
-    const hit = best1 >= g.ret_threshold && margin >= g.ret_min_margin;
+    const baseLexOk = bestIsUser || best1 >= 0.62 || bestFeat >= 0.14;
+    const hit = baseLexOk && best1 >= g.ret_threshold && margin >= g.ret_min_margin;
     return { hit, bestCard };
   };
 

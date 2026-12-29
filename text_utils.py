@@ -450,7 +450,7 @@ def extract_fact_anchors_and_title(
     subject = ""
     if ":" in cleaned and cleaned.index(":") <= 48 and cleaned.index(":") >= 2:
         cand = cleaned[:cleaned.index(":")].strip(" \t\"'„”«»")
-        if 2 <= len(fold_pl(cand)) <= 48 and len(cand.split()) <= 5:
+        if 2 <= len(fold_pl(cand)) <= 48 and len(cand.split()) <= 5 and not re.fullmatch(r"\d+", fold_pl(cand)):
             subject = cand
     if not subject:
         fv = _fold_for_regex_keep_len(cleaned.rstrip(".!?"))

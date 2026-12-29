@@ -2,7 +2,7 @@
 // offline Polish Wikipedia intros (`./wiki/*.json` with dictionary lemmatization bridge),
 // calculator registry entry & 2-step working-memory -> long-term consolidation (Undo-synced).
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=14';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=15';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {
@@ -354,6 +354,8 @@ const WIKI_STOPWORDS = new Set([
   'czasu', 'minut', 'godzin', 'dni', 'razy', 'kawalkow', 'kawalki', 'czesci', 'osob',
   'gram', 'gramow', 'litrow', 'procent', 'stopni', 'kalorii', 'kolor', 'koloru',
   'ilez', 'da', 'moze', 'moge', 'powinno', 'wylacz', 'sposob', 'jaki',
+  'godzina', 'godziny', 'godzinie', 'godzinach', 'praca', 'pracy', 'prace',
+  'przyjec', 'otwarcia', 'numer', 'wynik', 'termin', 'adres', 'znizka', 'finalu', 'szkolnego',
 ]);
 
 export function detectExplicitWikiToolCall(rawText) {
@@ -387,6 +389,10 @@ export async function extractWikiCandidates(rawText, subject = '', dictTool = nu
   if (detectInjection(rawText) || detectInjection(subject)) return [];
   // Product / model code guard: skip auto-wiki on codes like X99, XYZ99, Pro-200 (seen live in v2.7!)
   if (/\b[A-Za-z]{1,4}[-]?\d{2,4}\b/.test(String(rawText ?? ''))) return [];
+  const fRaw = foldPl(rawText);
+  if (/\b(?:godziny\s+(?:pracy|otwarcia|przyjec|urzedowania)|numer\s+(?:do|telefonu)|kod\s+(?:do|pocztowy|bramy|domofonu)|termin\s+(?:zaplaty|spotkania|projektu|wizyty)|wynik\s+(?:meczu|finalu|spotkania)|znizka\s+dla)\b/.test(fRaw)) {
+    return [];
+  }
   const subjClean = cleanDictQuery(subject);
   const subjFold = foldPl(subjClean);
   const subjFirst = subjFold.split(/\s+/)[0] || '';

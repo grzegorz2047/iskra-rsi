@@ -425,10 +425,30 @@ def resolve_turn(
         is_q = _looks_like_question(text)
         is_st = _looks_like_smalltalk_short(text)
         is_refusal = _looks_like_non_fact_or_refusal(text)
+        is_bare_gap_value = (
+            bool(re.search(r"\d", text))
+            and len(text) <= 64
+            and (not is_q)
+            and (not is_st)
+            and (not is_refusal)
+            and (not is_clear_negative(text))
+            and (not is_clear_affirmative(text))
+        )
         if is_q or is_st or is_refusal:
             # User changed topic, thanked, or refused -> clear gap and proceed normally without learning!
             st["pending_gap"] = None
-        elif has_meaningful_content(text) and not has_ner and action != "NO_LEARN" and (thought == "ANSWER_BOT_GAP" or (thought == "TEACH_FACT_OR_DEF" and thought_prob >= 0.45) or (bool(pending_gap.get("open_q")) and len(text.strip().split()) >= 2)):
+        elif (not has_ner) and (
+            is_bare_gap_value
+            or (
+                has_meaningful_content(text)
+                and action != "NO_LEARN"
+                and (
+                    thought == "ANSWER_BOT_GAP"
+                    or (thought == "TEACH_FACT_OR_DEF" and thought_prob >= 0.45)
+                    or (bool(pending_gap.get("open_q")) and len(text.strip().split()) >= 2)
+                )
+            )
+        ):
             pq = str(pending_gap.get("question", ""))
             is_open_gap = bool(pending_gap.get("open_q"))
             st["pending_gap"] = None
@@ -478,6 +498,7 @@ def resolve_turn(
             )
             is_def = (
                 has_explicit_teach_marker(text)
+                or is_bare_gap_value
                 or is_open_answer
                 or bool(re.match(r"^(?:to|jest to|sa to|oznacza|taki|taka|takie|rodzaj|gatunek|nazwa|system|narzedzie|program|aplikacja|urzadzenie|roslina|zwierze|ptak|ryba|drzewo|grzyb|ser|potrawa|gra|sport|miasto|wies|rzeka|gora|osoba|czlowiek)\b", ft))
                 or bool(subj_stem and ft.startswith(subj_stem))

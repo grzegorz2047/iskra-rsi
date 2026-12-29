@@ -357,7 +357,7 @@ export function extractFactAnchorsAndTitle(rawText, pendingQuestion = null, isCo
   if (colonIdx >= 2 && colonIdx <= 48) {
     const cand = trimChars(cleaned.slice(0, colonIdx), ' \t"\'„”«»');
     const cf = foldPl(cand);
-    if (cf.length >= 2 && cf.length <= 48 && cand.split(/\s+/).length <= 5) {
+    if (cf.length >= 2 && cf.length <= 48 && cand.split(/\s+/).length <= 5 && !/^\d+$/.test(cf)) {
       subject = cand;
     }
   }

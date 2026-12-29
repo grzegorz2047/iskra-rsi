@@ -914,17 +914,18 @@ def _score_precomputed(
             sim = 0.5 * emb_sim + 0.5 * feat_sim
         else:
             sim = emb_sim
-        scores.append((sim, i, exact, axiom_exact))
+        scores.append((sim, i, exact, axiom_exact, feat_sim, is_user_or_edited))
 
     scores.sort(key=lambda x: (x[3], x[2], x[0]), reverse=True)
-    top1, idx1, ex1, _ax1 = scores[0]
+    top1, idx1, ex1, _ax1, feat1, is_user1 = scores[0]
     top2 = scores[1][0] if len(scores) > 1 else 0.0
     margin = top1 - top2
-    hit = bool(ex1 or (top1 >= threshold and (margin >= min_margin or len(cards) == 1)))
+    base_lex_ok = ex1 or is_user1 or top1 >= 0.62 or feat1 >= 0.14
+    hit = bool(ex1 or (base_lex_ok and top1 >= threshold and (margin >= min_margin or len(cards) == 1)))
 
     top_list = [
         {"id": cards[i]["id"], "title": cards[i]["title"], "score": round(float(sc), 4), "exact": ex, "locked": bool(cards[i].get("locked", True))}
-        for sc, i, ex, _ax in scores[:4]
+        for sc, i, ex, _ax, _fs, _iu in scores[:4]
     ]
     return {
         "hit": hit,

@@ -34,6 +34,10 @@ const cases = [
   { text: 'Jaką masz wiedzę?', recall: { hit: false }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
   { text: 'Co wiesz?', recall: { hit: false }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
   { text: 'Co wiesz o projekt Feniks?', recall: { hit: false }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'Jaki był wynik finału szkolnego?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: '3:2', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.85, action: 'NO_LEARN', auto_conf: 0.3 } },
+  { text: 'Jaki jest kod pocztowy babci?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: '62-200', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.4, action: 'NO_LEARN', auto_conf: 0.2 } },
 ];
 
 // Run Python mirror on identical sequence

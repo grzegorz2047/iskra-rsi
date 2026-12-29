@@ -4,7 +4,7 @@
 // 3. Learned RSI formulas, rates & unit converters (forward & inverse linear + unit conversion).
 // 4. Research-mode ONNX client for Iskra-MathNet (chat_math.onnx) + MathHeadAdapter
 //    with normalized SGD, 16-case sanity probe gate & 180-pair wide non-regression guard.
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=14';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=15';
 
 export const MATH_INPUT_DIM = 43;
 export const MATH_HIDDEN2 = 96;
@@ -531,7 +531,9 @@ export function detectMathToolCall(rawText) {
     if (/^\d+(?:-\d+){2,}$/.test(raw) || /^\d+(?:\/\d+){2,}$/.test(raw)) return null; // phones, dates
     if (/^0\d-\d{3}$/.test(raw)) return null; // Polish postal codes "00-950"
     if (/^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/.test(raw)) return null; // year ranges "1939-1945"
-    if (/^(?:24\/7|50\/50)$/.test(raw)) return null;
+    if (/^24\/7$/.test(raw)) return null;
+    const unspacedSlash = raw.match(/^(\d+)\/(\d+)$/);
+    if (unspacedSlash && Number(unspacedSlash[1]) >= 1 && Number(unspacedSlash[1]) <= Number(unspacedSlash[2])) return null; // ratings/scores like "7/7", "50/50", "8/10", "4/5"
     const unspacedRange = raw.match(/^(\d+)-(\d+)$/);
     if (unspacedRange && Number(unspacedRange[1]) < Number(unspacedRange[2])) return null; // "7-22", "10-15"
     if (/[+\-*/^]$|^[*/^]/.test(raw)) return null; // trailing/leading binary op

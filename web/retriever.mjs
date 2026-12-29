@@ -1,6 +1,6 @@
 // Bit-exact ES port of retriever_model.py (Iskra-Recall: chat_recall.onnx + alias expansion).
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { foldPl, fnv1a32 } from './text_utils.mjs';
+import { foldPl, fnv1a32 } from './text_utils.mjs?v=15';
 
 export const RET_DIM = 512;
 export const EMB_DIM = 64;
@@ -124,15 +124,18 @@ function scoreCards(qEmb, qFeat, qFold, cards, threshold, minMargin, hybridAlpha
     const sim = exact
       ? Math.max(isAxiom ? 0.99 : 0.95, ha * embSim + (1 - ha) * featSim)
       : (isUser ? ha * embSim + (1 - ha) * featSim : embSim);
-    arr.push({ sim, idx: i, exact, axiomExact });
+    arr.push({ sim, idx: i, exact, axiomExact, featSim, isUser });
   }
   arr.sort((a, b) => (b.axiomExact ? 1 : 0) - (a.axiomExact ? 1 : 0) || (b.exact ? 1 : 0) - (a.exact ? 1 : 0) || (b.sim - a.sim));
   const top1 = arr[0].sim;
   const idx1 = arr[0].idx;
   const ex1 = arr[0].exact;
+  const feat1 = arr[0].featSim;
+  const isUser1 = arr[0].isUser;
   const top2 = arr.length > 1 ? arr[1].sim : 0;
   const margin = top1 - top2;
-  const hit = Boolean(ex1 || (top1 >= threshold && (margin >= minMargin || cards.length === 1)));
+  const baseLexOk = ex1 || isUser1 || top1 >= 0.62 || feat1 >= 0.14;
+  const hit = Boolean(ex1 || (baseLexOk && top1 >= threshold && (margin >= minMargin || cards.length === 1)));
   const card = hit ? cards[idx1] : null;
   return {
     hit,
