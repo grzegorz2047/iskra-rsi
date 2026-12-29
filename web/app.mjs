@@ -107,6 +107,7 @@ const els = {
   rsiMetricsLine: $('rsi-metrics-line'),
   dgmTree: $('dgm-tree'),
   dgmLastReport: $('dgm-last-report'),
+  aimAuditBox: $('aim-audit-box'),
   benchmarkTable: $('benchmark-table'),
   versionHistory: $('version-history'),
   importNotesBtn: $('import-notes-btn'),
@@ -821,6 +822,32 @@ async function boot() {
     fetch('./docs/ROADMAP_LEVELS.md').then((r) => r.ok ? r.text() : '').then((md) => {
       if (md) els.roadmapMdRaw.textContent = md;
     }).catch(() => {});
+
+    // Load AIM 24.0 / 25.0 ONNX optimization audit report for DGM tab
+    fetch('./results/aim_optimization_audit.json').then((r) => r.ok ? r.json() : null).then((audit) => {
+      if (!els.aimAuditBox) return;
+      if (!audit) {
+        els.aimAuditBox.textContent = 'Raport AIM zostanie wygenerowany przez zdalne CI.';
+        return;
+      }
+      const ner = audit.aim_convert_ner || {};
+      const lines = [
+        `<div class="muted" style="margin-bottom:6px;">`,
+        `Fuzja <code>Gemm</code>: <strong>${escapeHtml(audit.baseline_nodes)} → ${escapeHtml(audit.gemm_fused_total_nodes)}</strong> węzłów (<strong>-${escapeHtml(audit.nodes_saved_pct)}%</strong>) · `,
+        `<code>aim_rules24</code>: <strong>-${escapeHtml(audit.total_rules24_saved_pct)}%</strong> (bezstratnie) · `,
+        `Duplikaty: <strong>${escapeHtml(audit.duplicate_weight_bytes)} B</strong><br/>`,
+        `<code>aim convert</code> NER: <strong>${ner.exact ? 'EXACT' : 'CHECK'}</strong> (${escapeHtml(ner.mismatches ?? 0)} niezgodności) · `,
+        `<code>dgm_gate.aim</code>: <strong>6/6</strong> (skala <code>${escapeHtml(audit.dgm_gate_scale || '0..255')}</code>)`,
+        `</div>`,
+      ];
+      let tbl = '<table><thead><tr><th>Model</th><th>Węzły</th><th>AIM rules24</th></tr></thead><tbody>';
+      for (const row of (audit.models || [])) {
+        tbl += `<tr><td><code>${escapeHtml(row.name.replace('.onnx', ''))}</code></td><td>${escapeHtml(row.baseline_nodes)} → ${escapeHtml(row.nodes)}</td><td>-${escapeHtml(row.rules24_saved_pct)}%</td></tr>`;
+      }
+      els.aimAuditBox.innerHTML = lines.join('') + tbl + '</tbody></table>';
+    }).catch(() => {
+      if (els.aimAuditBox) els.aimAuditBox.textContent = 'Raport AIM niedostępny offline.';
+    });
   } catch (err) {
     console.error(err);
     els.statusLine.textContent = `Błąd uruchamiania modeli: ${err}`;
@@ -857,10 +884,12 @@ els.drawerToggleBtn.addEventListener('click', () => {
   const open = els.drawer.hidden;
   els.drawer.hidden = !open;
   els.drawerToggleBtn.setAttribute('aria-expanded', String(open));
+  document.body.classList.toggle('drawer-open', open);
 });
 els.drawerCloseBtn.addEventListener('click', () => {
   els.drawer.hidden = true;
   els.drawerToggleBtn.setAttribute('aria-expanded', 'false');
+  document.body.classList.remove('drawer-open');
 });
 
 document.querySelectorAll('.tab').forEach((tab) => {

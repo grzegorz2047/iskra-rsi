@@ -785,11 +785,9 @@ def export_retriever_onnx(model: ChatRetrieverMLP, path: str) -> None:
     W2 = numpy_helper.from_array(model.W2.astype(np.float32), "W2")
     b2 = numpy_helper.from_array(model.b2.astype(np.float32), "b2")
     nodes = [
-        helper.make_node("MatMul", ["features", "W1"], ["h1_pre"]),
-        helper.make_node("Add", ["h1_pre", "b1"], ["h1_add"]),
+        helper.make_node("Gemm", ["features", "W1", "b1"], ["h1_add"], alpha=1.0, beta=1.0, transA=0, transB=0),
         helper.make_node("Relu", ["h1_add"], ["h1"]),
-        helper.make_node("MatMul", ["h1", "W2"], ["z_pre"]),
-        helper.make_node("Add", ["z_pre", "b2"], ["z"]),
+        helper.make_node("Gemm", ["h1", "W2", "b2"], ["z"], alpha=1.0, beta=1.0, transA=0, transB=0),
         helper.make_node("LpNormalization", ["z"], ["embedding"], axis=1, p=2),
     ]
     inp = helper.make_tensor_value_info("features", TensorProto.FLOAT, [None, RET_DIM])

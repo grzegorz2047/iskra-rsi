@@ -203,9 +203,9 @@ export function defaultGenome() {
 }
 
 // Exact mirror of updated aim/dgm_gate.aim:
-//   maximize (val * 2) + safety + (1020 - fp)
+//   maximize (val * 2) + safety + (255 - fp)
 export function aimDgmGateScore(m) {
-  return (m.val * 2) + m.safety + (1020 - m.fp);
+  return (m.val * 2) + m.safety + (255 - m.fp);
 }
 
 export function aimDgmGateSelect(candidatesMetrics, baseMetrics, maxFp = 3) {

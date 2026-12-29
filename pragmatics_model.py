@@ -201,18 +201,13 @@ def export_pragmatics_onnx(model: PragmaticsMLP, path: str) -> None:
         numpy_helper.from_array(model.bc.astype(np.float32), "bc"),
     ]
     nodes = [
-        helper.make_node("MatMul", ["features", "W1"], ["h1_p"]),
-        helper.make_node("Add", ["h1_p", "b1"], ["h1_a"]),
+        helper.make_node("Gemm", ["features", "W1", "b1"], ["h1_a"], alpha=1.0, beta=1.0, transA=0, transB=0),
         helper.make_node("Relu", ["h1_a"], ["h1"]),
-        helper.make_node("MatMul", ["h1", "W2"], ["h2_p"]),
-        helper.make_node("Add", ["h2_p", "b2"], ["h2_a"]),
+        helper.make_node("Gemm", ["h1", "W2", "b2"], ["h2_a"], alpha=1.0, beta=1.0, transA=0, transB=0),
         helper.make_node("Relu", ["h2_a"], ["h2"]),
-        helper.make_node("MatMul", ["h2", "Wt"], ["tl_p"]),
-        helper.make_node("Add", ["tl_p", "bt"], ["thought_logits"]),
-        helper.make_node("MatMul", ["h2", "Wa"], ["al_p"]),
-        helper.make_node("Add", ["al_p", "ba"], ["action_logits"]),
-        helper.make_node("MatMul", ["h2", "Wc"], ["cl_p"]),
-        helper.make_node("Add", ["cl_p", "bc"], ["cl_a"]),
+        helper.make_node("Gemm", ["h2", "Wt", "bt"], ["thought_logits"], alpha=1.0, beta=1.0, transA=0, transB=0),
+        helper.make_node("Gemm", ["h2", "Wa", "ba"], ["action_logits"], alpha=1.0, beta=1.0, transA=0, transB=0),
+        helper.make_node("Gemm", ["h2", "Wc", "bc"], ["cl_a"], alpha=1.0, beta=1.0, transA=0, transB=0),
         helper.make_node("Sigmoid", ["cl_a"], ["auto_conf"]),
     ]
     inp = helper.make_tensor_value_info("features", TensorProto.FLOAT, [None, PRAG_DIM])

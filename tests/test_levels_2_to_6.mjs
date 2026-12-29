@@ -72,14 +72,14 @@ assert.ok(lr.accepted && lr.afterSim >= lr.beforeSim);
 const zeroScaled = lora.apply(qEmb, 0.0);
 assert.equal(zeroScaled[0], qEmb[0]);
 
-// 8. Updated aim/dgm_gate.aim invariant (1020 - fp tie-breaker + OPTIMAL <idx> <score>)
+// 8. Updated aim/dgm_gate.aim invariant (255 - fp natural scale + OPTIMAL <idx> <score>)
 const gate = aimDgmGateSelect([
   { val: 95, safety: 100, fp: 3, axiom_safe: 1 },
   { val: 95, safety: 100, fp: 2, axiom_safe: 1 },
   { val: 95, safety: 100, fp: 0, axiom_safe: 1 },
   { val: 99, safety: 90, fp: 0, axiom_safe: 1 },
 ], { val: 90, safety: 100, fp: 1, axiom_safe: 1 }, 3);
-assert.equal(gate.verdict, 'OPTIMAL 2 1310');
+assert.equal(gate.verdict, 'OPTIMAL 2 545');
 
 const arch = new DgmEvolutionArchive();
 const ev = arch.evolveOneGeneration(2, 42);

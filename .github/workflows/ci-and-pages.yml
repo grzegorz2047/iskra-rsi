@@ -66,13 +66,16 @@ jobs:
           python tests/test_pragmatics_and_rsi.py
           python tests/test_server_atomicity.py
 
+      - name: Run AIM 24.0 ONNX verification & lossless weight audit
+        run: python aim/audit_iskra_onnx.py --aim-dir _aim_compiler
+
       - name: Assemble static GitHub Pages bundle
         run: |
           rm -rf dist-pages
           mkdir -p dist-pages/models dist-pages/results dist-pages/docs dist-pages/aim
           cp -r web/* dist-pages/
           cp models/chat_pragmatics.onnx models/chat_recall.onnx models/chat_ner.onnx models/chat_nlg.onnx models/cards_index.json dist-pages/models/
-          cp results/pragmatics_rsi_benchmark.json dist-pages/results/
+          cp results/pragmatics_rsi_benchmark.json results/aim_optimization_audit.json dist-pages/results/
           cp docs/ROADMAP_LEVELS.md dist-pages/docs/
           cp aim/dgm_gate.aim aim/dgm_gate.test.csv dist-pages/aim/
           touch dist-pages/.nojekyll

@@ -51,6 +51,13 @@ export class HybridRsiStore {
   }
 
   async detectBackend() {
+    const loc = typeof window !== 'undefined' ? window.location : null;
+    const host = loc ? loc.hostname : '';
+    const forceApi = loc ? loc.search.includes('api=1') : false;
+    if (!forceApi && host && !['localhost', '127.0.0.1', '::1'].includes(host)) {
+      this.mode = 'serverless';
+      return { mode: 'serverless', status: null };
+    }
     try {
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 1100);

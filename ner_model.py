@@ -343,11 +343,9 @@ def export_ner_onnx(model: ChatNerMLP, path: str) -> None:
     W2 = numpy_helper.from_array(model.W2.astype(np.float32), "W2")
     b2 = numpy_helper.from_array(model.b2.astype(np.float32), "b2")
     nodes = [
-        helper.make_node("MatMul", ["features", "W1"], ["h1_pre"]),
-        helper.make_node("Add", ["h1_pre", "b1"], ["h1_add"]),
+        helper.make_node("Gemm", ["features", "W1", "b1"], ["h1_add"], alpha=1.0, beta=1.0, transA=0, transB=0),
         helper.make_node("Relu", ["h1_add"], ["h1"]),
-        helper.make_node("MatMul", ["h1", "W2"], ["logits_pre"]),
-        helper.make_node("Add", ["logits_pre", "b2"], ["logits"]),
+        helper.make_node("Gemm", ["h1", "W2", "b2"], ["logits"], alpha=1.0, beta=1.0, transA=0, transB=0),
     ]
     inp = helper.make_tensor_value_info("features", TensorProto.FLOAT, [None, NER_DIM])
     out = helper.make_tensor_value_info("logits", TensorProto.FLOAT, [None, len(NER_LABELS)])

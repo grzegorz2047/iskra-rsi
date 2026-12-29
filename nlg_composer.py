@@ -204,17 +204,12 @@ def export_nlg_onnx(model: ChatNlgMLP, path: str) -> None:
         numpy_helper.from_array(model.bc.astype(np.float32), "bc"),
     ]
     nodes = [
-        helper.make_node("MatMul", ["features", "W1"], ["h_p"]),
-        helper.make_node("Add", ["h_p", "b1"], ["h_a"]),
+        helper.make_node("Gemm", ["features", "W1", "b1"], ["h_a"], alpha=1.0, beta=1.0, transA=0, transB=0),
         helper.make_node("Relu", ["h_a"], ["h"]),
-        helper.make_node("MatMul", ["h", "Wo"], ["o_p"]),
-        helper.make_node("Add", ["o_p", "bo"], ["opening_logits"]),
-        helper.make_node("MatMul", ["h", "Wf"], ["f_p"]),
-        helper.make_node("Add", ["f_p", "bf"], ["frame_logits"]),
-        helper.make_node("MatMul", ["h", "Wm"], ["m_p"]),
-        helper.make_node("Add", ["m_p", "bm"], ["memory_logits"]),
-        helper.make_node("MatMul", ["h", "Wc"], ["c_p"]),
-        helper.make_node("Add", ["c_p", "bc"], ["closing_logits"]),
+        helper.make_node("Gemm", ["h", "Wo", "bo"], ["opening_logits"], alpha=1.0, beta=1.0, transA=0, transB=0),
+        helper.make_node("Gemm", ["h", "Wf", "bf"], ["frame_logits"], alpha=1.0, beta=1.0, transA=0, transB=0),
+        helper.make_node("Gemm", ["h", "Wm", "bm"], ["memory_logits"], alpha=1.0, beta=1.0, transA=0, transB=0),
+        helper.make_node("Gemm", ["h", "Wc", "bc"], ["closing_logits"], alpha=1.0, beta=1.0, transA=0, transB=0),
     ]
     inp = helper.make_tensor_value_info("features", TensorProto.FLOAT, [None, NLG_DIM])
     outs = [

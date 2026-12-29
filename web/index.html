@@ -2,9 +2,9 @@
 <html lang="pl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Iskra — Autonomiczny Czat RSI · Poziom 6 DGM Lab</title>
-  <link rel="stylesheet" href="./style.css?v=4" />
+  <link rel="stylesheet" href="./style.css?v=5" />
 </head>
 <body>
   <div class="app-shell">
@@ -24,13 +24,13 @@
       </div>
       <div class="topbar-actions">
         <button id="toast-mode-btn" class="ghost-btn" type="button" title="Przełącz szczegółowość powiadomień">
-          Powiadomienia: <strong id="toast-mode-label">Wszystkie</strong>
+          <span class="hide-sm">Powiadomienia: </span><span class="show-sm" aria-hidden="true">🔔 </span><strong id="toast-mode-label">Wszystkie</strong>
         </button>
         <button id="reset-btn" class="ghost-btn" type="button" title="Zresetuj rozmowę i pamięć do v1">
-          Nowa sesja
+          <span class="hide-sm">Nowa sesja</span><span class="show-sm" aria-hidden="true">↺</span>
         </button>
         <button id="drawer-toggle-btn" class="accent-btn" type="button" aria-expanded="false">
-          🧠 Pamięć · Graf · DGM
+          🧠 <span class="hide-sm">Pamięć · Graf · DGM</span><span class="show-sm">Panel</span>
         </button>
       </div>
     </header>
@@ -60,7 +60,7 @@
             <textarea
               id="chat-input"
               rows="1"
-              placeholder="Napisz naturalnie — gdy nie wiem, dopytam i nauczę się z Twojej odpowiedzi…"
+              placeholder="Napisz do Iskry — uczy się z rozmowy…"
               autocomplete="off"
               disabled
             ></textarea>
@@ -185,6 +185,10 @@
               <div id="dgm-last-report" class="table-wrap muted">Kliknij „🧬 Ewoluuj pokolenie”, aby uruchomić prawdziwą ewaluację WASM 4 kandydatów.</div>
             </div>
             <div class="card-block">
+              <h3>Optymalizacje &amp; Audyt AIM (ONNX)</h3>
+              <div id="aim-audit-box" class="table-wrap muted">Ładowanie raportu AIM…</div>
+            </div>
+            <div class="card-block">
               <h3>Drzewo pokoleń DGM (Poziom 6)</h3>
               <div id="dgm-tree" class="list-stack muted">—</div>
             </div>
@@ -202,6 +206,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.mjs?v=4"></script>
+  <script type="module" src="./app.mjs?v=5"></script>
 </body>
 </html>
