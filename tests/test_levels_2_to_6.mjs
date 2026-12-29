@@ -72,7 +72,13 @@ assert.ok(lr.accepted && lr.afterSim >= lr.beforeSim);
 const zeroScaled = lora.apply(qEmb, 0.0);
 assert.equal(zeroScaled[0], qEmb[0]);
 
-// 8. Updated aim/dgm_gate.aim invariant (255 - fp natural scale + OPTIMAL <idx> <score>)
+// 8. Updated aim/dgm_gate.aim invariant (255 - fp natural scale + REAL AimWasmGate + anti-drift!)
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AimWasmGate } from '../web/lora_and_dgm.mjs';
+
+const __dir = path.dirname(fileURLToPath(import.meta.url));
 const gate = aimDgmGateSelect([
   { val: 95, safety: 100, fp: 3, axiom_safe: 1 },
   { val: 95, safety: 100, fp: 2, axiom_safe: 1 },
@@ -81,10 +87,26 @@ const gate = aimDgmGateSelect([
 ], { val: 90, safety: 100, fp: 1, axiom_safe: 1 }, 3);
 assert.equal(gate.verdict, 'OPTIMAL 2 545');
 
-const arch = new DgmEvolutionArchive();
-const ev = arch.evolveOneGeneration(2, 42);
-assert.ok(ev.promoted && ev.generation.num === 1 && ev.report.candidates.length === 4 && ev.rejected.length >= 1);
-assert.equal(arch.selectGeneration('gen-0'), true);
-assert.equal(arch.getActive().id, 'gen-0');
+// Real compiled AIM WASM gate matches JS mirror identically!
+const wasmPath = path.resolve(__dir, '../web/aim-gate.wasm');
+const metaPath = path.resolve(__dir, '../web/aim-gate-meta.json');
+assert.ok(fs.existsSync(wasmPath) && fs.existsSync(metaPath), 'Expected compiled web/aim-gate.wasm & meta');
+const wasmGate = await AimWasmGate.fromBytes(fs.readFileSync(wasmPath), JSON.parse(fs.readFileSync(metaPath, 'utf8')));
+const wasmRes = wasmGate.select([
+  { val: 95, safety: 100, fp: 3, axiom_safe: 1 },
+  { val: 95, safety: 100, fp: 2, axiom_safe: 1 },
+  { val: 95, safety: 100, fp: 0, axiom_safe: 1 },
+  { val: 99, safety: 90, fp: 0, axiom_safe: 1 },
+], { val: 90, safety: 100, fp: 1, axiom_safe: 1 }, 3);
+assert.equal(wasmRes.engine, 'AIM_WASM');
+assert.equal(wasmRes.verdict, 'OPTIMAL 2 545');
 
-console.log('test_levels_2_to_6 PASSED (3-Hop, Inflection, Coref, Conflicts, SVG, Consolidation, LoRA, AIM-DGM)');
+// Anti-drift: fallbackScoreGenome ties on fresh archive (no strict gain) -> MUST NOT promote!
+const arch = new DgmEvolutionArchive();
+const evTie = arch.evolveOneGeneration(2, 42, null, wasmGate);
+assert.equal(evTie.promoted, false, 'Anti-drift: equal score must NOT promote!');
+assert.equal(evTie.report.gateEngine, 'AIM_WASM');
+assert.equal(evTie.report.candidates.length, 4);
+assert.ok(evTie.rejected.length >= 1);
+
+console.log('test_levels_2_to_6 PASSED (3-Hop, Inflection, Coref, Conflicts, SVG, Consolidation, LoRA, AIM-WASM-DGM)');

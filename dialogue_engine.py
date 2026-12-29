@@ -75,11 +75,41 @@ def _looks_like_question(text: str) -> bool:
     toks = fold_pl(raw).split()
     if not toks:
         return False
-    return toks[0] in (
-        "kto", "co", "czym", "kim", "gdzie", "kiedy", "jak", "jaki", "jaka", "jakie",
-        "ile", "czemu", "dlaczego", "skad", "ktory", "ktora", "ktore", "czy",
-        "opowiedz", "wytlumacz", "wyjasnij", "podaj", "pokaz",
+    if toks[0] in (
+        "kto", "co", "czym", "kim", "czego", "kogo", "komu", "czyj", "czyja", "czyje",
+        "gdzie", "kiedy", "jak", "jaki", "jaka", "jakie",
+        "ile", "czemu", "dlaczego", "skad", "ktory", "ktora", "ktore", "ktorym", "ktorej", "ktorych",
+        "czy", "opowiedz", "wytlumacz", "wyjasnij", "podaj", "pokaz",
+    ):
+        return True
+    if len(toks) >= 2:
+        pair = f"{toks[0]} {toks[1]}"
+        if pair in (
+            "do czego", "z czego", "od kogo", "w jakim", "w jakiej", "w czyjej",
+            "o czym", "o kim", "na czym", "po co", "za ile", "dla kogo",
+        ):
+            return True
+    return False
+
+
+def _looks_like_non_fact_or_refusal(text: str) -> bool:
+    raw = str(text or "")
+    f = fold_pl(raw)
+    if not f:
+        return True
+    refusals = (
+        "nie wiem", "nie mam pojecia", "tez nie wiem", "nie pamietam", "zapomnij", "zapomnijmy",
+        "musze konczyc", "zaraz wracam", "odezwe sie", "ide zrobic", "ladna dzisiaj pogoda",
+        "ladna dzis pogoda", "jestem zmeczony", "jestem dzis zmeczony", "nie mam dzis czasu",
+        "nie mam czasu", "nie znam", "brak danych", "bez znaczenia", "nie chce",
     )
+    if any(r in f for r in refusals):
+        return True
+    if any(f.startswith(p) or f" {p}" in f for p in ("gdyby ", "zalozmy", "ciekawe czy", "wyobraz sobie")):
+        return True
+    if f.startswith("nie ") and not has_correction_prefix(raw) and not has_explicit_teach_marker(raw):
+        return True
+    return False
 
 
 def _looks_like_smalltalk_short(text: str) -> bool:
@@ -242,14 +272,15 @@ def resolve_turn(
 
     # 2. Pending confirmation resolution ("Czy mam zapamiętać...?")
     if pending_confirm is not None:
-        if is_clear_affirmative(text) or thought == "CONFIRM_PENDING":
+        confirm_words = len(text.split())
+        if not _looks_like_question(text) and (is_clear_affirmative(text) or (thought == "CONFIRM_PENDING" and thought_prob >= 0.72 and confirm_words <= 3)):
             st["pending_confirm"] = None
             card_data = pending_confirm
             op = {"type": "upsert_card", "card": card_data, "reason": "confirmed_tier2"}
             t = _make_toast(
                 "learned",
                 "Potwierdzono — zapisano fakt",
-                f"Zapamiętano: „{card_data['title']}” (DGM).",
+                f"Zapamiętano: „{card_data['title']}” (filtr ✓).",
                 "CONFIRM_PENDING",
                 max(thought_prob, 0.85),
                 True,
@@ -284,7 +315,7 @@ def resolve_turn(
 
     # 5. Style preference change ("mów krócej", "formalniej", ...)
     style_hit = detect_style_pref(text)
-    if style_hit is not None and (thought == "SET_STYLE_PREF" or not _looks_like_question(text) or "kroc" in fold_pl(text) or "formal" in fold_pl(text) or "luzn" in fold_pl(text) or "szczegol" in fold_pl(text)):
+    if style_hit is not None and not has_explicit_teach_marker(text) and (thought == "SET_STYLE_PREF" or not _looks_like_question(text) or "kroc" in fold_pl(text) or "formal" in fold_pl(text) or "luzn" in fold_pl(text) or "szczegol" in fold_pl(text)):
         st["style_pref"] = style_hit
         st["pending_gap"] = None
         pl_name = STYLE_LABELS_PL.get(style_hit, style_hit)
@@ -304,7 +335,7 @@ def resolve_turn(
         t = _make_toast(
             "meta",
             "Nauczono nowego aliasu",
-            f"„{alias_word}” → „{target_word}” (DGM).",
+            f"„{alias_word}” → „{target_word}” (filtr ✓).",
             "TEACH_ALIAS_MEANING",
             max(thought_prob, 0.88),
             True,
@@ -322,13 +353,14 @@ def resolve_turn(
     if pending_gap is not None:
         is_q = _looks_like_question(text)
         is_st = _looks_like_smalltalk_short(text)
-        if is_q or is_st:
-            # User changed topic or thanked -> clear gap and proceed normally without learning!
+        is_refusal = _looks_like_non_fact_or_refusal(text)
+        if is_q or is_st or is_refusal:
+            # User changed topic, thanked, or refused -> clear gap and proceed normally without learning!
             st["pending_gap"] = None
-        elif has_meaningful_content(text) and not has_ner and (thought == "ANSWER_BOT_GAP" or (thought in ("TEACH_FACT_OR_DEF", "CORRECT_BOT_REPLY") and thought_prob >= 0.35) or (not is_q and not is_st and len(text.split()) >= 2)):
+        elif has_meaningful_content(text) and not has_ner and action != "NO_LEARN" and (thought == "ANSWER_BOT_GAP" or (thought == "TEACH_FACT_OR_DEF" and thought_prob >= 0.45)):
             pq = str(pending_gap.get("question", ""))
             st["pending_gap"] = None
-            meta = extract_fact_anchors_and_title(text, pending_question=pq)
+            meta = extract_fact_anchors_and_title(text, pending_question=pq, is_correction=False)
             cid = _card_id_from_subject(meta["subject"])
             card_data = {
                 "id": cid,
@@ -343,7 +375,7 @@ def resolve_turn(
             t = _make_toast(
                 "learned",
                 "Odpowiedź na lukę → Nauczono",
-                f"Nowa karta: „{meta['title']}” (DGM).",
+                f"Nowa karta: „{meta['title']}” (filtr ✓).",
                 "ANSWER_BOT_GAP",
                 max(thought_prob, 0.78),
                 True,
@@ -362,7 +394,7 @@ def resolve_turn(
                 st["pending_gap"] = None
 
     # 8. Correction of previous bot reply ("Nie, pomyliłeś się — ...")
-    is_corr = (thought == "CORRECT_BOT_REPLY" and thought_prob >= 0.45) or (has_correction_prefix(text) and not _looks_like_question(text))
+    is_corr = (not _looks_like_question(text)) and has_correction_prefix(text)
     if is_corr and not has_ner:
         stripped = strip_correction_prefix(text)
         has_new_val = has_meaningful_content(stripped) and len(stripped.split()) >= 2
@@ -393,16 +425,28 @@ def resolve_turn(
                 t,
                 "CORR_ASK",
             )
-        # Apply in-place update on last_answered_card (if editable) or match by subject!
+        # Apply in-place update on last_answered_card ONLY when subject matches or inherited from hint!
         pq_hint = f"Czym jest {last_card['title']}?" if (last_card and last_card.get("title")) else None
-        meta = extract_fact_anchors_and_title(stripped, pending_question=pq_hint)
+        meta_no_hint = extract_fact_anchors_and_title(stripped, pending_question=None, is_correction=True)
+        meta = extract_fact_anchors_and_title(stripped, pending_question=pq_hint, is_correction=True)
         if last_card and not last_card.get("locked_axiom", False):
-            # Prefer updating the card we just answered if subject matches or stripped is short
-            same_topic = fold_pl(last_card.get("title", "")) in fold_pl(stripped) or len(stripped.split()) <= 6 or fold_pl(meta["subject"]) in fold_pl(last_card.get("title", ""))
-            cid = last_card["id"] if same_topic else _card_id_from_subject(meta["subject"])
-            title = last_card["title"] if (same_topic and not fold_pl(meta["subject"])) else meta["title"]
+            lc_fold = fold_pl(last_card.get("title", ""))
+            st_fold = fold_pl(stripped)
+            sub_fold = fold_pl(meta.get("subject", ""))
+            has_indep_subj = bool(meta_no_hint.get("subject") and fold_pl(meta_no_hint["subject"]) and st_fold != fold_pl(meta_no_hint["subject"]))
+            same_topic = bool(
+                lc_fold and (
+                    lc_fold in st_fold
+                    or (sub_fold and sub_fold in lc_fold)
+                    or (not has_indep_subj and not meta_no_hint.get("subject"))
+                )
+            )
+            inherited_from_hint = bool(lc_fold and sub_fold == lc_fold)
+            use_last_card = same_topic or inherited_from_hint
+            cid = last_card["id"] if use_last_card else _card_id_from_subject(meta["subject"])
+            title = last_card["title"] if (use_last_card and not sub_fold) else meta["title"]
             anchors = list(meta["anchors"])
-            if same_topic and last_card.get("title"):
+            if use_last_card and last_card.get("title"):
                 for qa in (last_card["title"], f"co to jest {last_card['title']}", f"czym jest {last_card['title']}", f"opowiedz o {last_card['title']}"):
                     if fold_pl(qa) not in {fold_pl(x) for x in anchors}:
                         anchors.insert(0, qa)
@@ -424,7 +468,7 @@ def resolve_turn(
         t = _make_toast(
             "corrected",
             "Korekta → Zaktualizowano wiedzę",
-            f"Poprawiono kartę: „{title}” (DGM).",
+            f"Poprawiono kartę: „{title}” (filtr ✓).",
             "CORRECT_BOT_REPLY",
             max(thought_prob, 0.85),
             True,
@@ -487,9 +531,9 @@ def resolve_turn(
         return _finish("SMALLTALK", ba, rep, t)
 
     # 11. Explicit or spontaneous fact teaching (Confidence-tiered autonomy!)
-    is_teach = has_explicit_teach_marker(text) or (thought == "TEACH_FACT_OR_DEF" and not _looks_like_question(text))
+    is_teach = has_explicit_teach_marker(text) or ((not _looks_like_non_fact_or_refusal(text)) and (not _looks_like_question(text)) and (thought == "TEACH_FACT_OR_DEF" or (thought == "CORRECT_BOT_REPLY" and thought_prob >= 0.45 and has_meaningful_content(text))))
     if is_teach and has_meaningful_content(text) and not _looks_like_question(text):
-        meta = extract_fact_anchors_and_title(text, pending_question=None)
+        meta = extract_fact_anchors_and_title(text, pending_question=None, is_correction=False)
         cid = _card_id_from_subject(meta["subject"])
         card_data = {
             "id": cid,

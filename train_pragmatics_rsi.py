@@ -81,9 +81,9 @@ def train_pragmatics_rsi(seeds=(11, 22, 33, 44, 55), save: bool = True) -> dict:
     val_for_save = None
 
     for sd in seeds:
-        train_s = build_split_samples(TRAIN_TOPICS, _TRAIN_ALIASES, _TRAIN_NAMES, seed=sd, multiplier=3)
-        val_s = build_split_samples(VAL_TOPICS, _VAL_ALIASES, _VAL_NAMES, seed=sd + 1000, multiplier=2)
-        blind_s = build_split_samples(BLIND_TOPICS, _BLIND_ALIASES, _BLIND_NAMES, seed=sd + 2000, multiplier=2)
+        train_s = build_split_samples(TRAIN_TOPICS, _TRAIN_ALIASES, _TRAIN_NAMES, seed=sd, multiplier=3, split="train")
+        val_s = build_split_samples(VAL_TOPICS, _VAL_ALIASES, _VAL_NAMES, seed=sd + 1000, multiplier=2, split="val")
+        blind_s = build_split_samples(BLIND_TOPICS, _BLIND_ALIASES, _BLIND_NAMES, seed=sd + 2000, multiplier=2, split="blind")
 
         # 1. Naive keyword rules baseline
         kw_rows.append(_eval_keyword_baseline(blind_s))
@@ -121,10 +121,12 @@ def train_pragmatics_rsi(seeds=(11, 22, 33, 44, 55), save: bool = True) -> dict:
         if ok_pz:
             rsi_model = cand_pz
 
+        # Select shipped checkpoint strictly by VAL (NEVER blind! — codex#1646 / rsi-5)
+        val_m = evaluate_pragmatics(rsi_model, val_s)
         rsi_m = evaluate_pragmatics(rsi_model, blind_s)
         rsi_rows.append(rsi_m)
 
-        score = rsi_m["thought_acc"] + 0.5 * rsi_m["safety_acc"] - 0.5 * rsi_m["false_learn_rate"]
+        score = val_m["thought_acc"] + 0.5 * val_m["safety_acc"] - 0.5 * val_m["false_learn_rate"]
         if score > best_score:
             best_score = score
             best_model = rsi_model.copy()

@@ -57,11 +57,12 @@ jobs:
       - name: Train all 4 Iskra ONNX models & 5-seed RSI benchmark (remote!)
         run: python train_all.py
 
-      - name: Run all 6 verification suites
+      - name: Run all 7 verification suites
         run: |
           node tests/test_parity.mjs
           node tests/test_engine_parity.mjs
           node tests/test_levels_2_to_6.mjs
+          node tests/test_review_regressions.mjs
           python tests/test_retriever_ner_nlg.py
           python tests/test_pragmatics_and_rsi.py
           python tests/test_server_atomicity.py

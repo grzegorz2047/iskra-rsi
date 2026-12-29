@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
   <title>Iskra — Autonomiczny Czat RSI · Poziom 6 DGM Lab</title>
-  <link rel="stylesheet" href="./style.css?v=6" />
+  <link rel="stylesheet" href="./style.css?v=7" />
 </head>
 <body>
   <div class="app-shell">
@@ -61,6 +62,7 @@
               id="chat-input"
               rows="1"
               placeholder="Napisz do Iskry — uczy się z rozmowy…"
+              aria-label="Wiadomość do Iskry"
               autocomplete="off"
               disabled
             ></textarea>
@@ -90,8 +92,8 @@
             <article class="rm-item"><h3>Poziom 2 — Pamięć wątku i sprzeczności</h3><p>Stos aktywnych tematów (<code>activeTopics</code>), koreferencja (<em>„Dopisz jeszcze, że…”</em>, <em>„A gdzie on mieszka?”</em>), dopisywanie bez nadpisywania oraz wykrywanie konfliktów z historią zmian.</p></article>
             <article class="rm-item"><h3>Poziom 3 — Graf Wiedzy Multi-Hop</h3><p>Ekstrakcja trójek <code>(Podmiot → Relacja → Wartość)</code> i 2-krokowe łączenie kropek: <em>„Liderem projektu Feniks jest Marek”</em> + <em>„Marek mieszka w Krakowie”</em> → <em>„Gdzie mieszka lider projektu Feniks?”</em>. Żywy wykres SVG w panelu bocznym.</p></article>
             <article class="rm-item"><h3>Poziom 4 — Aktywna ciekawość i Sen</h3><p>Proaktywne pytania uzupełniające dla niepełnych węzłów grafu oraz tryb <strong>Sen / Konsolidacja</strong> (scalanie duplikatów, parafrazy kotwic, przebudowa grafu).</p></article>
-            <article class="rm-item"><h3>Poziom 5 — Browser LoRA + Voice v2</h3><p>Lekki adapter <code>RecallLoraAdapter</code> (<code>64×8×64</code> Float32) działający bezpośrednio na wyjściu zamrożonego <code>chat_recall.onnx</code> z bramką anty-regresyjną oraz adaptacyjny styl wypowiedzi.</p></article>
-            <article class="rm-item rm-highlight"><h3>Poziom 6 — Darwin Gödel Machine + AIM</h3><p>Drzewo pokoleń genotypów DGM z mutacjami, ewaluacją na realnych kliknięciach <strong>↶ Cofnij</strong> i formalną polityką bezpieczeństwa skompilowaną w języku <strong><code>aim</code></strong> (<code>aim/dgm_gate.aim</code> → <code>aim-gate.html</code>).</p></article>
+            <article class="rm-item"><h3>Poziom 5 — Eksperymentalny LoRA + Voice v2</h3><p>Lekki adapter <code>RecallLoraAdapter</code> (<code>64×8×64</code> Float32, wersja demonstracyjna) działający bezpośrednio na wyjściu zamrożonego <code>chat_recall.onnx</code> z bramką anty-regresyjną oraz adaptacyjny styl wypowiedzi.</p></article>
+            <article class="rm-item rm-highlight"><h3>Poziom 6 — Darwin Gödel Machine + AIM</h3><p>Drzewo pokoleń genotypów DGM (4 kandydatów) z mutacjami, ewaluacją na realnych kliknięciach <strong>↶ Cofnij</strong> i formalną polityką bezpieczeństwa skompilowaną w języku <strong><code>aim</code></strong> (<code>aim/dgm_gate.aim</code> → <code>aim-gate.wasm</code> / <code>aim-gate.html</code>).</p></article>
           </div>
           <div id="roadmap-md-raw" class="mono-box" style="margin-top:14px;">Ładowanie dokumentu z ./docs/ROADMAP_LEVELS.md…</div>
         </div>
@@ -193,7 +195,7 @@
               <div id="dgm-tree" class="list-stack muted">—</div>
             </div>
             <div class="card-block">
-              <h3>Benchmark offline (5 seedów · ślepy test)</h3>
+              <h3>Benchmark offline (5 seedów · bez wycieku)</h3>
               <div id="benchmark-table" class="table-wrap muted">Ładowanie…</div>
             </div>
             <div class="card-block">
@@ -206,6 +208,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.mjs?v=6"></script>
+  <script type="module" src="./app.mjs?v=7"></script>
 </body>
 </html>

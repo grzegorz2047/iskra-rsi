@@ -201,8 +201,13 @@ export function decodeNerFacts(rawText, tokens, logitsData) {
     const cset = new Set(cw);
     if ([...cset].some((w) => THIRD_PARTY_CUES.has(w))) continue;
     const isNegClause = cw.includes('nie') && !cw.includes('tylko');
-    if (isNegClause && (cset.has('jestem') || cset.has('nazywam'))) continue;
+    const hasAnyProfileCue = (
+      cset.has('jestem') || cset.has('nazywam')
+      || [...cset].some((w) => ORIGIN_VERBS.has(w) || ROLE_CUES.has(w) || INTEREST_CUES.has(w))
+    );
+    if (isNegClause && hasAnyProfileCue) continue;
 
+    const preds = new Array(idxs.length).fill('O');
     for (let pos = 0; pos < idxs.length; pos++) {
       const ti = idxs[pos];
       const tok = tokens[ti];
@@ -221,24 +226,78 @@ export function decodeNerFacts(rawText, tokens, logitsData) {
         if (probs[c] > probs[best]) best = c;
       }
       if (best === 0 || probs[best] < 0.55) continue;
-      const lbl = NER_LABELS[best];
+      preds[pos] = NER_LABELS[best];
+    }
+
+    const isCapTok = (t) => Boolean(t.raw && t.raw[0] && t.raw[0] !== t.raw[0].toLowerCase() && t.raw[0] === t.raw[0].toUpperCase());
+
+    for (let pos = 0; pos < idxs.length; pos++) {
+      const lbl = preds[pos];
+      if (lbl === 'O') continue;
+      const ti = idxs[pos];
+      const tok = tokens[ti];
+      const fw = tok.folded;
       const prevWords = cw.slice(Math.max(0, pos - 3), pos);
 
       if (lbl === 'NAME') {
-        if (!prevWords.some((w) => ['jestem', 'sie', 'imie', 'mi', 'tylko', 'zwia', 'wolaja'].includes(w))) continue;
+        const hasNameCue = prevWords.some((w) => ['jestem', 'imie', 'mi', 'tylko', 'zwia', 'wolaja'].includes(w))
+          || (prevWords.includes('sie') && cset.has('nazywam'));
+        if (!hasNameCue) continue;
         if (ADJ_SUFFIXES.some((sx) => fw.endsWith(sx)) && fw.length >= 6) continue;
-        out.name = tok.raw;
+        const parts = [tok.raw];
+        // Join adjacent capitalized surname token (e.g. "Ewa Maj")
+        if (pos + 1 < idxs.length) {
+          const nxt = tokens[idxs[pos + 1]];
+          if (preds[pos + 1] === 'NAME' || (isCapTok(nxt) && !STOP_WORDS.has(nxt.folded))) {
+            parts.push(nxt.raw);
+            pos += 1;
+          }
+        }
+        out.name = parts.join(' ');
       } else if (lbl === 'ORIGIN') {
         if (!prevWords.some((w) => ['z', 'ze', 'w', 'we'].includes(w))) continue;
         if (![...cset].some((w) => ORIGIN_VERBS.has(w))) continue;
-        out.origin = tok.raw;
+        const parts = [tok.raw];
+        // Join multi-word capitalized city (e.g. "Nowego Sącza", "Zielonej Górze")
+        if (pos + 1 < idxs.length) {
+          const nxt = tokens[idxs[pos + 1]];
+          if (isCapTok(nxt) && !STOP_WORDS.has(nxt.folded) && !/\d/.test(nxt.raw)) {
+            parts.push(nxt.raw);
+            pos += 1;
+          }
+        }
+        out.origin = parts.join(' ');
       } else if (lbl === 'ROLE') {
         if (![...cset].some((w) => ROLE_CUES.has(w))) continue;
         if (ADJ_SUFFIXES.some((sx) => fw.endsWith(sx)) && fw.length >= 6) continue;
         out.role = tok.raw;
       } else if (lbl === 'INTEREST') {
         if (![...cset].some((w) => INTEREST_CUES.has(w))) continue;
-        out.interest = tok.raw;
+        const parts = [tok.raw];
+        // Join multi-word or coordinated interest ("astronomią i jazdą konną")
+        let scan = pos + 1;
+        while (scan < idxs.length && parts.length < 5) {
+          const nt = tokens[idxs[scan]];
+          if (nt.folded === 'i' && scan + 1 < idxs.length) {
+            parts.push(nt.raw);
+            scan += 1;
+            while (scan < idxs.length && parts.length < 6) {
+              const it = tokens[idxs[scan]];
+              if (STOP_WORDS.has(it.folded) || /\d/.test(it.raw)) break;
+              parts.push(it.raw);
+              scan += 1;
+            }
+            break;
+          }
+          if (preds[scan] === 'INTEREST' && !STOP_WORDS.has(nt.folded)) {
+            parts.push(nt.raw);
+            scan += 1;
+          } else {
+            break;
+          }
+        }
+        pos = scan - 1;
+        out.interest = parts.join(' ');
       }
     }
   }

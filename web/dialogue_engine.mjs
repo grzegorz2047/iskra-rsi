@@ -59,11 +59,36 @@ function looksLikeQuestion(text) {
   const f = foldPl(raw);
   const toks = f ? f.split(' ') : [];
   if (!toks.length) return false;
-  return new Set([
-    'kto', 'co', 'czym', 'kim', 'gdzie', 'kiedy', 'jak', 'jaki', 'jaka', 'jakie',
-    'ile', 'czemu', 'dlaczego', 'skad', 'ktory', 'ktora', 'ktore', 'czy',
-    'opowiedz', 'wytlumacz', 'wyjasnij', 'podaj', 'pokaz',
-  ]).has(toks[0]);
+  if (new Set([
+    'kto', 'co', 'czym', 'kim', 'czego', 'kogo', 'komu', 'czyj', 'czyja', 'czyje',
+    'gdzie', 'kiedy', 'jak', 'jaki', 'jaka', 'jakie',
+    'ile', 'czemu', 'dlaczego', 'skad', 'ktory', 'ktora', 'ktore', 'ktorym', 'ktorej', 'ktorych',
+    'czy', 'opowiedz', 'wytlumacz', 'wyjasnij', 'podaj', 'pokaz',
+  ]).has(toks[0])) return true;
+  if (toks.length >= 2) {
+    const pair = `${toks[0]} ${toks[1]}`;
+    if (new Set([
+      'do czego', 'z czego', 'od kogo', 'w jakim', 'w jakiej', 'w czyjej',
+      'o czym', 'o kim', 'na czym', 'po co', 'za ile', 'dla kogo',
+    ]).has(pair)) return true;
+  }
+  return false;
+}
+
+function looksLikeNonFactOrRefusal(text) {
+  const raw = String(text ?? '');
+  const f = foldPl(raw);
+  if (!f) return true;
+  const refusals = [
+    'nie wiem', 'nie mam pojecia', 'tez nie wiem', 'nie pamietam', 'zapomnij', 'zapomnijmy',
+    'musze konczyc', 'zaraz wracam', 'odezwe sie', 'ide zrobic', 'ladna dzisiaj pogoda',
+    'ladna dzis pogoda', 'jestem zmeczony', 'jestem dzis zmeczony', 'nie mam dzis czasu',
+    'nie mam czasu', 'nie znam', 'brak danych', 'bez znaczenia', 'nie chce',
+  ];
+  if (refusals.some((r) => f.includes(r))) return true;
+  if (['gdyby ', 'zalozmy', 'ciekawe czy', 'wyobraz sobie'].some((p) => f.startsWith(p) || f.includes(` ${p}`))) return true;
+  if (f.startsWith('nie ') && !hasCorrectionPrefix(raw) && !hasExplicitTeachMarker(raw)) return true;
+  return false;
 }
 
 function looksLikeSmalltalkShort(text) {
@@ -200,14 +225,15 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
   }
 
   if (pendingConfirm !== null) {
-    if (isClearAffirmative(text) || thought === 'CONFIRM_PENDING') {
+    const confirmWords = text.split(/\s+/).length;
+    if (!looksLikeQuestion(text) && (isClearAffirmative(text) || (thought === 'CONFIRM_PENDING' && thoughtProb >= 0.72 && confirmWords <= 3))) {
       st.pending_confirm = null;
       const cardData = pendingConfirm;
       return finish(
         'LEARNED_FACT',
         'BOT_LEARNED_ACK',
         `Super, zapisałem: **${cardData.title}** — ${cardData.reply}`,
-        makeToast('learned', 'Potwierdzono — zapisano fakt', `Zapamiętano: „${cardData.title}” (DGM).`, 'CONFIRM_PENDING', Math.max(thoughtProb, 0.85), true),
+        makeToast('learned', 'Potwierdzono — zapisano fakt', `Zapamiętano: „${cardData.title}” (filtr ✓).`, 'CONFIRM_PENDING', Math.max(thoughtProb, 0.85), true),
         cardData.id,
         { type: 'upsert_card', card: cardData, reason: 'confirmed_tier2' },
       );
@@ -231,7 +257,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
 
   const styleHit = detectStylePref(text);
   const fText = foldPl(text);
-  if (styleHit !== null && (thought === 'SET_STYLE_PREF' || !looksLikeQuestion(text) || fText.includes('kroc') || fText.includes('formal') || fText.includes('luzn') || fText.includes('szczegol'))) {
+  if (styleHit !== null && !hasExplicitTeachMarker(text) && (thought === 'SET_STYLE_PREF' || !looksLikeQuestion(text) || fText.includes('kroc') || fText.includes('formal') || fText.includes('luzn') || fText.includes('szczegol'))) {
     st.style_pref = styleHit;
     st.pending_gap = null;
     const plName = STYLE_LABELS_PL[styleHit] || styleHit;
@@ -256,7 +282,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
       'LEARNED_ALIAS',
       'BOT_LEARNED_ACK',
       `Zapamiętałem: gdy mówisz **„${aliasWord}”**, masz na myśli **${targetWord}**.`,
-      makeToast('meta', 'Nauczono nowego aliasu', `„${aliasWord}” → „${targetWord}” (DGM).`, 'TEACH_ALIAS_MEANING', Math.max(thoughtProb, 0.88), true),
+      makeToast('meta', 'Nauczono nowego aliasu', `„${aliasWord}” → „${targetWord}” (filtr ✓).`, 'TEACH_ALIAS_MEANING', Math.max(thoughtProb, 0.88), true),
       `ALIAS_${foldPl(aliasWord)}`,
       { type: 'add_alias', alias: aliasWord, target: targetWord },
     );
@@ -265,12 +291,13 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
   if (pendingGap !== null) {
     const isQ = looksLikeQuestion(text);
     const isSt = looksLikeSmalltalkShort(text);
-    if (isQ || isSt) {
+    const isRefusal = looksLikeNonFactOrRefusal(text);
+    if (isQ || isSt || isRefusal) {
       st.pending_gap = null;
-    } else if (hasMeaningfulContent(text) && !hasNer && (thought === 'ANSWER_BOT_GAP' || (['TEACH_FACT_OR_DEF', 'CORRECT_BOT_REPLY'].includes(thought) && thoughtProb >= 0.35) || (!isQ && !isSt && text.split(/\s+/).length >= 2))) {
+    } else if (hasMeaningfulContent(text) && !hasNer && action !== 'NO_LEARN' && (thought === 'ANSWER_BOT_GAP' || (thought === 'TEACH_FACT_OR_DEF' && thoughtProb >= 0.45))) {
       const pq = String(pendingGap.question || '');
       st.pending_gap = null;
-      const meta = extractFactAnchorsAndTitle(text, pq);
+      const meta = extractFactAnchorsAndTitle(text, pq, false);
       const cid = cardIdFromSubject(meta.subject);
       const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'answer_bot_gap' };
       st.last_answered_card = { id: cid, title: meta.title, locked: false, locked_axiom: false };
@@ -278,7 +305,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
         'LEARNED_GAP',
         'BOT_LEARNED_ACK',
         `Dzięki! Zapamiętałem: **${meta.title}** — ${meta.reply}`,
-        makeToast('learned', 'Odpowiedź na lukę → Nauczono', `Nowa karta: „${meta.title}” (DGM).`, 'ANSWER_BOT_GAP', Math.max(thoughtProb, 0.78), true),
+        makeToast('learned', 'Odpowiedź na lukę → Nauczono', `Nowa karta: „${meta.title}” (filtr ✓).`, 'ANSWER_BOT_GAP', Math.max(thoughtProb, 0.78), true),
         cid,
         { type: 'upsert_card', card: cardData, reason: 'answer_bot_gap' },
       );
@@ -288,7 +315,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     }
   }
 
-  const isCorr = (thought === 'CORRECT_BOT_REPLY' && thoughtProb >= 0.45) || (hasCorrectionPrefix(text) && !looksLikeQuestion(text));
+  const isCorr = !looksLikeQuestion(text) && hasCorrectionPrefix(text);
   if (isCorr && !hasNer) {
     const stripped = stripCorrectionPrefix(text);
     const hasNewVal = hasMeaningfulContent(stripped) && stripped.split(/\s+/).length >= 2;
@@ -313,14 +340,28 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
       );
     }
     const pqHint = (lastCard && lastCard.title) ? `Czym jest ${lastCard.title}?` : null;
-    const meta = extractFactAnchorsAndTitle(stripped, pqHint);
+    const metaNoHint = extractFactAnchorsAndTitle(stripped, null, true);
+    const meta = extractFactAnchorsAndTitle(stripped, pqHint, true);
     let cid, title, anchors;
     if (lastCard && !lastCard.locked_axiom) {
-      const sameTopic = foldPl(lastCard.title || '') && (foldPl(stripped).includes(foldPl(lastCard.title)) || stripped.split(/\s+/).length <= 6 || foldPl(lastCard.title).includes(foldPl(meta.subject)));
-      cid = sameTopic ? lastCard.id : cardIdFromSubject(meta.subject);
-      title = (sameTopic && !foldPl(meta.subject)) ? lastCard.title : meta.title;
+      const lcFold = foldPl(lastCard.title || '');
+      const stFold = foldPl(stripped);
+      const subFold = foldPl(meta.subject || '');
+      const hasIndependentSubj = Boolean(metaNoHint.subject && foldPl(metaNoHint.subject) && stFold !== foldPl(metaNoHint.subject));
+      const sameTopic = Boolean(
+        lcFold && (
+          stFold.includes(lcFold) ||
+          (subFold && lcFold.includes(subFold)) ||
+          (!hasIndependentSubj && !metaNoHint.subject)
+        ),
+      );
+      // If stripped was short like "Nie, na trzecim." without its own subject, treat as sameTopic.
+      const inheritedFromHint = Boolean(lcFold && subFold === lcFold);
+      const useLastCard = sameTopic || inheritedFromHint;
+      cid = useLastCard ? lastCard.id : cardIdFromSubject(meta.subject);
+      title = (useLastCard && !subFold) ? lastCard.title : meta.title;
       anchors = meta.anchors.slice();
-      if (sameTopic && lastCard.title) {
+      if (useLastCard && lastCard.title) {
         const seenA = new Set(anchors.map((x) => foldPl(x)));
         for (const qa of [lastCard.title, `co to jest ${lastCard.title}`, `czym jest ${lastCard.title}`, `opowiedz o ${lastCard.title}`]) {
           if (!seenA.has(foldPl(qa))) { anchors.unshift(qa); seenA.add(foldPl(qa)); }
@@ -337,7 +378,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
       'CORRECTED_CARD',
       'BOT_LEARNED_ACK',
       `Rozumiem, poprawiłem! Od teraz: **${title}** — ${meta.reply}`,
-      makeToast('corrected', 'Korekta → Zaktualizowano wiedzę', `Poprawiono kartę: „${title}” (DGM).`, 'CORRECT_BOT_REPLY', Math.max(thoughtProb, 0.85), true),
+      makeToast('corrected', 'Korekta → Zaktualizowano wiedzę', `Poprawiono kartę: „${title}” (filtr ✓).`, 'CORRECT_BOT_REPLY', Math.max(thoughtProb, 0.85), true),
       cid,
       { type: 'upsert_card', card: cardData, reason: 'correction' },
     );
@@ -387,9 +428,9 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     return finish('SMALLTALK', ba, rep, makeToast('neutral', 'Zwykła rozmowa — bez uczenia', 'Nic nie zapisano w pamięci.', 'SMALLTALK_OR_ACK', Math.max(thoughtProb, 0.75), false));
   }
 
-  const isTeach = hasExplicitTeachMarker(text) || (thought === 'TEACH_FACT_OR_DEF' && !looksLikeQuestion(text));
+  const isTeach = hasExplicitTeachMarker(text) || (!looksLikeNonFactOrRefusal(text) && !looksLikeQuestion(text) && (thought === 'TEACH_FACT_OR_DEF' || (thought === 'CORRECT_BOT_REPLY' && thoughtProb >= 0.45 && hasMeaningfulContent(text))));
   if (isTeach && hasMeaningfulContent(text) && !looksLikeQuestion(text)) {
-    const meta = extractFactAnchorsAndTitle(text, null);
+    const meta = extractFactAnchorsAndTitle(text, null, false);
     const cid = cardIdFromSubject(meta.subject);
     const cardData = { id: cid, title: meta.title, reply: meta.reply, anchors: meta.anchors, citation: cid, created_from: 'spontaneous_teach' };
     if (hasExplicitTeachMarker(text) || autoConf >= tier1Conf) {

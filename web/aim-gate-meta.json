@@ -1,0 +1,13 @@
+{
+  "input": 19,
+  "at": 24,
+  "policy": {
+    "count": 4,
+    "objective": "maximize",
+    "source": "range"
+  },
+  "sum": 1447455215,
+  "checks": 256,
+  "wasm_bytes": 1512,
+  "wasm_sha256": "8fe5e36c3b9239ee3542b3de49d025a7a58f5954c44285b4ec635d6eb2ee4f2a"
+}

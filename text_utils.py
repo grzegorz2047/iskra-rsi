@@ -181,20 +181,29 @@ _EXPLICIT_TEACH_RE = re.compile(
 )
 
 _CORRECTION_PREFIX_RE = re.compile(
-    r"^(?:nie[!,.\s—-]*|blednie[!,.\s—-]*|zle[!,.\s—-]*|nieprawda[!,.\s—-]*|"
-    r"pomylil\w*(?:\s+sie)?[!,.\s—-]*|mylisz\s+sie[!,.\s—-]*|to\s+nie\s+tak[!,.\s—-]*|"
-    r"to\s+blad[!,.\s—-]*|poprawka[!,.\s—-]*|korekt\w*[!,.\s—-]*|sprostowanie[!,.\s—-]*|"
-    r"raczej[!,.\s—-]*|wlasciwie[!,.\s—-]*|scislej[!,.\s—-]*|dokladniej[!,.\s—-]*|"
-    r"chodzi\s+o\s+to(?:\s+ze)?[!,.\s—-]*|mialo\s+byc[!,.\s—-]*|powinno\s+byc[!,.\s—-]*|"
-    r"nie\s+zgadza\s+sie[!,.\s—-]*)+",
+    r"^(?:(?:to\s+)?nieprawda(?![a-z0-9])[!,.:;\s—-]*|"
+    r"nie\s+zgadza\s+sie(?![a-z0-9])[!,.:;\s—-]*|"
+    r"pomylil\w*(?:\s+sie)?(?![a-z0-9])[!,.:;\s—-]*|"
+    r"mylisz\s+sie(?![a-z0-9])[!,.:;\s—-]*|"
+    r"to\s+nie\s+tak(?![a-z0-9])[!,.:;\s—-]*|"
+    r"to\s+blad(?![a-z0-9])[!,.:;\s—-]*|"
+    r"poprawka(?![a-z0-9])[!,.:;\s—-]*|"
+    r"korekt\w*(?![a-z0-9])[!,.:;\s—-]*|"
+    r"sprostowanie(?![a-z0-9])[!,.:;\s—-]*|"
+    r"scislej(?![a-z0-9])[!,.:;\s—-]*|"
+    r"mialo\s+byc(?![a-z0-9])[!,.:;\s—-]*|"
+    r"powinno\s+byc(?![a-z0-9])[!,.:;\s—-]*|"
+    r"(?:nie|zle|blednie)(?![a-z0-9])\s*[!,.:;—-]+\s*)+",
     re.IGNORECASE,
 )
 
 _CORRECTION_FOLDED_CUE_RE = re.compile(
     r"\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|korekt\w*|sprostowani\w*|"
-    r"to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|zamiast\s+tego|raczej|wlasciwie|"
+    r"to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|zamiast\s+tego|"
     r"nie\s+zgadza\s+sie|zle\s+odpowiedzial\w*|zle\s+mowisz|zle\s+napisal\w*|zle\s+pamieta\w*)\b"
 )
+_CORRECTION_PUNCT_START_RE = re.compile(r"^\s*(?:nie|zle|blednie)(?![a-z0-9])\s*[,!.:;—-]", re.IGNORECASE)
+_CORRECTION_CONTRAST_RE = re.compile(r"^\s*nie(?![a-z0-9])\b.+\b(?:tylko|ale|lecz)\b", re.IGNORECASE)
 
 _EXPLICIT_TEACH_FOLDED_RE = re.compile(
     r"\b(?:zapamietaj|pamietaj\s+ze|zapisz\s+(?:sobie|to|ze)|zanotuj|od\s+dzis|od\s+teraz|"
@@ -215,8 +224,10 @@ _ALIAS_PATTERNS = (
 )
 
 _AFFIRM_RE = re.compile(
-    r"^(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|"
-    r"wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiście|oczywiscie)$"
+    r"^(?:(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|"
+    r"wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)"
+    r"(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|"
+    r"no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj)$"
 )
 _NEG_CANCEL_RE = re.compile(
     r"^(?:nie|nope|niee|odrzuc|anuluj|nie\s+zapisuj|nie\s+trzeba|zapomnij|niewazne|nieważne|"
@@ -279,12 +290,19 @@ def has_explicit_teach_marker(text: str) -> bool:
 
 
 def has_correction_prefix(text: str) -> bool:
-    f = fold_pl(text)
-    return bool(_CORRECTION_FOLDED_CUE_RE.search(f))
+    raw = str(text or "")
+    f = fold_pl(raw)
+    if _CORRECTION_FOLDED_CUE_RE.search(f):
+        return True
+    fv = _fold_for_regex_keep_len(_fold_preserving_text(raw))
+    return bool(_CORRECTION_PUNCT_START_RE.search(fv) or _CORRECTION_CONTRAST_RE.search(fv))
 
 
 def is_clear_affirmative(text: str) -> bool:
-    return bool(_AFFIRM_RE.match(fold_pl(text)))
+    raw = str(text or "")
+    if "?" in raw:
+        return False
+    return bool(_AFFIRM_RE.match(fold_pl(raw)))
 
 
 def is_clear_negative(text: str) -> bool:
@@ -378,8 +396,8 @@ def extract_subject_from_question(question: str) -> str:
     return " ".join(toks[:4])
 
 
-def _clean_fact_body(raw_text: str) -> str:
-    s = strip_correction_prefix(raw_text)
+def _clean_fact_body(raw_text: str, is_correction: bool = False) -> str:
+    s = strip_correction_prefix(raw_text) if is_correction else _fold_preserving_text(raw_text)
     s = strip_explicit_teach_prefix(s)
     s = s.strip(" \t\r\n")
     # Remove single leading filler if followed by a longer body
@@ -393,12 +411,13 @@ def _clean_fact_body(raw_text: str) -> str:
 def extract_fact_anchors_and_title(
     raw_text: str,
     pending_question: Optional[str] = None,
+    is_correction: bool = False,
 ) -> Dict[str, Any]:
     """Turn a natural Polish statement or gap-answer into structured card metadata.
 
     Returns: {title, subject, reply, anchors}
     """
-    cleaned = _clean_fact_body(raw_text)
+    cleaned = _clean_fact_body(raw_text, is_correction=is_correction)
     if not cleaned:
         cleaned = _fold_preserving_text(raw_text)
 

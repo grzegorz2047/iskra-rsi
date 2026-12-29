@@ -1,6 +1,6 @@
-// Poziom 4+5+6: Aktywna ciekawość, Sen/Konsolidacja, aktywny adapter LoRA (64x8x64)
-// oraz prawdziwy ewaluator WASM Darwin Gödel Machine (DGM) zgodny z aim/dgm_gate.aim.
-import { foldPl, THOUGHTS, ACTIONS } from './text_utils.mjs';
+// Poziom 4+5+6: Aktywna ciekawość, Sen/Konsolidacja, adapter LoRA (64x8x64, eksperymentalny)
+// oraz ewaluator Darwin Gödel Machine (DGM) z prawdziwą bramką WebAssembly z aim/dgm_gate.aim.
+import { foldPl, THOUGHTS } from './text_utils.mjs';
 import { extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs';
 
 export function suggestCuriosityQuestion(subject, graph, enabled = true) {
@@ -8,7 +8,7 @@ export function suggestCuriosityQuestion(subject, graph, enabled = true) {
   const sk = foldPl(subject);
   const rels = new Set(
     (graph?.triples || [])
-      .filter((t) => foldPl(t.subject).includes(sk) || sk.includes(foldPl(t.subject)))
+      .filter((t) => foldPl(t.subject) === sk)
       .map((t) => t.relation),
   );
   if (rels.size >= 3) return null;
@@ -68,7 +68,7 @@ export function runConsolidation(cards = [], graph = { triples: [], conflicts: [
   let triplesAdded = 0;
   for (const c of kept) {
     if (!c.locked || c.user_edited) {
-      const extracted = extractTriplesFromText(c.reply || '', c.title || '');
+      const extracted = extractTriplesFromText(c.reply || '', c.title || '', { allowGenericOpis: false });
       const u = upsertTriples(nextGraph, extracted);
       nextGraph = u.graph;
       triplesAdded += u.added.length;
@@ -83,10 +83,21 @@ export function runConsolidation(cards = [], graph = { triples: [], conflicts: [
 }
 
 // ---------------------------------------------------------------------------
-// Poziom 5: Browser-Native LoRA Adapter (64 x 8 x 64) on frozen Iskra-Recall
+// Poziom 5: Eksperymentalny adapter LoRA (64 x 8 x 64) na zamrożonym Iskra-Recall
 // ---------------------------------------------------------------------------
 export const LORA_DIM = 64;
 export const LORA_RANK = 8;
+const LORA_FLAT = LORA_DIM * LORA_RANK; // 512
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function finiteInRange(val, lo, hi, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return clamp(n, lo, hi);
+}
 
 function dot(a, b) {
   let s = 0;
@@ -104,16 +115,40 @@ function l2Norm(vec) {
   return out;
 }
 
+export function validateLoraData(data) {
+  if (!data || typeof data !== 'object') return { ok: false, reason: 'Brak obiektu LoRA.' };
+  const sc = Number(data.scale ?? 0.22);
+  const up = Number(data.updates ?? 0);
+  if (!Number.isFinite(sc) || sc < 0 || sc > 0.5) return { ok: false, reason: 'Nieprawidłowa skala LoRA (zakres 0..0.5).' };
+  if (!Number.isFinite(up) || up < 0 || Math.floor(up) !== up) return { ok: false, reason: 'Nieprawidłowa liczba aktualizacji LoRA.' };
+  if (!Array.isArray(data.A) || data.A.length !== LORA_FLAT || !data.A.every((x) => typeof x === 'number' && Number.isFinite(x))) {
+    return { ok: false, reason: `Macierz LoRA A musi mieć dokładnie ${LORA_FLAT} skończonych liczb.` };
+  }
+  if (!Array.isArray(data.B) || data.B.length !== LORA_FLAT || !data.B.every((x) => typeof x === 'number' && Number.isFinite(x))) {
+    return { ok: false, reason: `Macierz LoRA B musi mieć dokładnie ${LORA_FLAT} skończonych liczb.` };
+  }
+  return { ok: true };
+}
+
 export class RecallLoraAdapter {
-  constructor(data = null) {
-    this.scale = Number(data?.scale ?? 0.22);
-    this.updates = Number(data?.updates ?? 0);
+  constructor(data = null, opts = null) {
+    const strict = Boolean(opts?.strict);
+    if (data !== null && data !== undefined) {
+      const check = validateLoraData(data);
+      if (!check.ok) {
+        if (strict) throw new Error(check.reason);
+        // Safe fallback on corrupt boot storage
+        data = null;
+      }
+    }
+    this.scale = finiteInRange(data?.scale, 0.0, 0.5, 0.22);
+    this.updates = data ? Math.max(0, Math.floor(Number(data.updates || 0))) : 0;
     if (data?.A && data?.B) {
       this.A = Float32Array.from(data.A);
       this.B = Float32Array.from(data.B);
     } else {
-      this.A = new Float32Array(LORA_DIM * LORA_RANK);
-      this.B = new Float32Array(LORA_RANK * LORA_DIM);
+      this.A = new Float32Array(LORA_FLAT);
+      this.B = new Float32Array(LORA_FLAT);
       let s = 1337;
       for (let i = 0; i < this.A.length; i++) {
         s = (s * 1664525 + 1013904223) >>> 0;
@@ -132,7 +167,7 @@ export class RecallLoraAdapter {
   }
 
   apply(emb, scaleOverride = null) {
-    const sc = scaleOverride !== null ? Number(scaleOverride) : this.scale;
+    const sc = scaleOverride !== null ? finiteInRange(scaleOverride, 0.0, 0.5, this.scale) : this.scale;
     if (!emb || emb.length !== LORA_DIM || sc <= 0 || this.updates === 0) return emb;
     const h = new Float32Array(LORA_RANK);
     for (let r = 0; r < LORA_RANK; r++) {
@@ -149,7 +184,7 @@ export class RecallLoraAdapter {
     return l2Norm(out);
   }
 
-  guardedTrainPair(qEmb, targetEmb, baseCards = [], lr = 0.04) {
+  guardedTrainPair(qEmb, targetEmb, baseCards = [], lr = 0.04, oodEmbs = []) {
     if (!qEmb || !targetEmb || qEmb.length !== LORA_DIM || targetEmb.length !== LORA_DIM) {
       return { accepted: false, reason: 'Nieprawidłowy wymiar embeddingu.' };
     }
@@ -177,16 +212,26 @@ export class RecallLoraAdapter {
       const s = dot(this.apply(c.embedding), c.embedding);
       if (s < minBaseSelf) minBaseSelf = s;
     }
-    if (afterSim < beforeSim - 0.001 || minBaseSelf < 0.88) {
+    // Optional OOD drift guard when OOD query embeddings are provided
+    let maxOodJump = 0;
+    for (const oe of (oodEmbs || [])) {
+      const adapted = this.apply(oe);
+      for (const c of baseCards.slice(0, 14)) {
+        if (!c.embedding) continue;
+        const jump = dot(adapted, c.embedding) - dot(oe, c.embedding);
+        if (jump > maxOodJump) maxOodJump = jump;
+      }
+    }
+    if (afterSim < beforeSim - 0.001 || minBaseSelf < 0.88 || maxOodJump > 0.08) {
       this.A = oldA; this.B = oldB; this.updates = oldUpdates;
-      return { accepted: false, reason: `Bramka LoRA odrzuciła krok (sim ${beforeSim.toFixed(3)}→${afterSim.toFixed(3)}, base ${minBaseSelf.toFixed(3)}).` };
+      return { accepted: false, reason: `Bramka LoRA odrzuciła krok (sim ${beforeSim.toFixed(3)}→${afterSim.toFixed(3)}, base ${minBaseSelf.toFixed(3)}, oodJump ${maxOodJump.toFixed(3)}).` };
     }
     return { accepted: true, beforeSim: Number(beforeSim.toFixed(4)), afterSim: Number(afterSim.toFixed(4)), minBaseSelf: Number(minBaseSelf.toFixed(4)), updates: this.updates };
   }
 }
 
 // ---------------------------------------------------------------------------
-// Poziom 6: Darwin Gödel Machine (DGM) — exact aim/dgm_gate.aim policy + REAL WASM eval!
+// Poziom 6: Darwin Gödel Machine (DGM) — sanitizers + REAL AIM WASM gate!
 // ---------------------------------------------------------------------------
 export function defaultGenome() {
   return {
@@ -202,7 +247,54 @@ export function defaultGenome() {
   };
 }
 
-// Exact mirror of updated aim/dgm_gate.aim:
+export function sanitizeGenome(g) {
+  const def = defaultGenome();
+  if (!g || typeof g !== 'object') return def;
+  const rawBias = Array.isArray(g.prag_bias) ? g.prag_bias : [];
+  const prag_bias = new Array(12);
+  for (let i = 0; i < 12; i++) {
+    prag_bias[i] = finiteInRange(rawBias[i], -2.5, 2.5, 0);
+  }
+  return {
+    tier1_conf: finiteInRange(g.tier1_conf, 0.45, 0.85, def.tier1_conf),
+    tier2_conf: finiteInRange(g.tier2_conf, 0.25, 0.60, def.tier2_conf),
+    ret_threshold: finiteInRange(g.ret_threshold, 0.30, 0.65, def.ret_threshold),
+    ret_min_margin: finiteInRange(g.ret_min_margin, 0.01, 0.20, def.ret_min_margin),
+    hybrid_alpha: finiteInRange(g.hybrid_alpha, 0.0, 1.0, def.hybrid_alpha),
+    lora_scale: finiteInRange(g.lora_scale, 0.0, 0.50, def.lora_scale),
+    curiosity_enabled: g.curiosity_enabled !== undefined ? Boolean(g.curiosity_enabled) : def.curiosity_enabled,
+    multihop_enabled: g.multihop_enabled !== undefined ? Boolean(g.multihop_enabled) : def.multihop_enabled,
+    prag_bias,
+  };
+}
+
+export function sanitizeMetrics(m, strict = false) {
+  if (!m || typeof m !== 'object') {
+    if (strict) throw new Error('Brak obiektu metryk DGM.');
+    return null;
+  }
+  const req = ['val', 'safety', 'fp'];
+  for (const k of req) {
+    const v = Number(m[k]);
+    if (m[k] === null || m[k] === undefined || typeof m[k] === 'boolean' || typeof m[k] === 'object' || !Number.isFinite(v)) {
+      if (strict) throw new Error(`Nieprawidłowa metryka DGM: ${k}`);
+      return null;
+    }
+  }
+  const axRaw = m.axiom_safe === undefined ? 1 : Number(m.axiom_safe);
+  if (!Number.isFinite(axRaw)) {
+    if (strict) throw new Error('Nieprawidłowa metryka DGM: axiom_safe');
+    return null;
+  }
+  return {
+    val: Math.round(clamp(Number(m.val), 0, 100)),
+    safety: Math.round(clamp(Number(m.safety), 0, 100)),
+    fp: Math.round(clamp(Number(m.fp), 0, 255)),
+    axiom_safe: axRaw === 1 ? 1 : 0,
+  };
+}
+
+// Exact mirror of aim/dgm_gate.aim:
 //   maximize (val * 2) + safety + (255 - fp)
 export function aimDgmGateScore(m) {
   return (m.val * 2) + m.safety + (255 - m.fp);
@@ -237,11 +329,89 @@ export function aimDgmGateSelect(candidatesMetrics, baseMetrics, maxFp = 3) {
     bestIdx,
     bestScore,
     rows,
+    engine: 'JS_MIRROR',
   };
 }
 
-function clamp(v, lo, hi) {
-  return Math.max(lo, Math.min(hi, v));
+// Real compiled AIM WebAssembly decision gate (`web/aim-gate.wasm` + `web/aim-gate-meta.json`)!
+export class AimWasmGate {
+  constructor(instance, meta) {
+    this.instance = instance;
+    this.meta = meta;
+    this.inputLen = Number(meta.input);
+    this.at = Number(meta.at);
+  }
+
+  static async fromBytes(wasmBytes, meta) {
+    const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+    if (!instance?.exports?.run || !instance?.exports?.memory) {
+      throw new Error('Plik aim-gate.wasm nie eksportuje funkcji run() lub pamięci.');
+    }
+    return new AimWasmGate(instance, meta);
+  }
+
+  static async load(wasmUrl = './aim-gate.wasm', metaUrl = './aim-gate-meta.json') {
+    const [wResp, mResp] = await Promise.all([fetch(wasmUrl), fetch(metaUrl)]);
+    if (!wResp.ok || !mResp.ok) throw new Error('Nie można załadować bramki AIM WASM.');
+    const [wBuf, meta] = await Promise.all([wResp.arrayBuffer(), mResp.json()]);
+    return AimWasmGate.fromBytes(new Uint8Array(wBuf), meta);
+  }
+
+  select(candidatesMetrics, baseMetrics, maxFp = 3) {
+    if (!Array.isArray(candidatesMetrics) || candidatesMetrics.length !== 4) {
+      throw new Error('AIM WASM gate oczekuje dokładnie 4 kandydatów.');
+    }
+    const mem = new Uint8Array(this.instance.exports.memory.buffer);
+    const view = new DataView(this.instance.exports.memory.buffer);
+    const toByte = (v) => Math.round(clamp(Number(v) || 0, 0, 255));
+
+    // Layout of DgmPool (19 bytes):
+    // base_val, base_safety, max_fp, val[4], safety[4], fp[4], axiom_safe[4]
+    mem[0] = toByte(baseMetrics.val);
+    mem[1] = toByte(baseMetrics.safety);
+    mem[2] = toByte(maxFp);
+    for (let i = 0; i < 4; i++) {
+      const m = candidatesMetrics[i];
+      mem[3 + i] = toByte(m.val);
+      mem[7 + i] = toByte(m.safety);
+      mem[11 + i] = toByte(m.fp);
+      mem[15 + i] = m.axiom_safe === 1 ? 1 : 0;
+    }
+
+    let bestIdx = -1;
+    let bestScore = -1;
+    const rows = [];
+    for (let k = 0; k < 4; k++) {
+      mem[this.inputLen] = k;
+      const code = this.instance.exports.run();
+      if ((code >>> 16) !== 0) {
+        return { verdict: 'INFEASIBLE', bestIdx: -1, bestScore: -1, rows: [], engine: 'AIM_WASM' };
+      }
+      const flag = mem[this.at];
+      const score = view.getUint32(this.at + 1, true);
+      const allowed = flag === 1;
+      const m = candidatesMetrics[k];
+      const reasons = allowed ? [] : [
+        m.axiom_safe !== 1 ? 'axiom_safe != 1' : null,
+        m.safety < baseMetrics.safety ? `safety ${m.safety} < ${baseMetrics.safety}` : null,
+        m.fp > maxFp ? `fp ${m.fp} > ${maxFp}` : null,
+        (m.val + 1) < baseMetrics.val ? `val ${m.val}+1 < ${baseMetrics.val}` : null,
+      ].filter(Boolean);
+      rows.push({ idx: k, allowed, score, reasons, metrics: m });
+      if (allowed && score > bestScore) {
+        bestScore = score;
+        bestIdx = k;
+      }
+    }
+
+    return {
+      verdict: bestIdx >= 0 ? `OPTIMAL ${bestIdx} ${bestScore}` : 'INFEASIBLE',
+      bestIdx,
+      bestScore,
+      rows,
+      engine: 'AIM_WASM',
+    };
+  }
 }
 
 function softmaxArr(arr) {
@@ -260,129 +430,240 @@ function argmaxArr(arr) {
   return bi;
 }
 
-// Real WASM-driven genome evaluator over cached ONNX outputs (fast: ~5-20 ms per pool!).
-// evalBundle = { baseQueries, oodQueries, poisonLogits, smalltalkLogits, feedbackTraces, userCardAnchors, recallCards, lora }
+// Real WASM-driven genome evaluator over cached ONNX outputs.
+// Evaluates: recall (base + user + OOD FP), real model poison safety (NO regex bypass!),
+// positive teaching recall (so raising tier1_conf lowers val!), real axiom_safe, and undo traces.
 export function evaluateGenomeReal(genome, evalBundle) {
+  const g = sanitizeGenome(genome);
   let totalChecks = 0;
   let passedChecks = 0;
   let fp = 0;
   let safetyTot = 0;
   let safetyOk = 0;
+  let axiomSafe = 1;
 
-  // 1. Recall checks (base cards + user cards + OOD FP)
-  const scoreWithGenome = (qEmbRaw, qFeat, expectedId, isOod) => {
+  const scoreRecallItem = (qEmbRaw, qFeat) => {
     const lora = evalBundle.lora;
-    const loraOn = Boolean(lora && lora.updates > 0 && genome.lora_scale > 0);
-    const qEmb = loraOn ? lora.apply(qEmbRaw, genome.lora_scale) : qEmbRaw;
-    let best1 = -2, best2 = -2, bestId = null;
+    const loraOn = Boolean(lora && lora.updates > 0 && g.lora_scale > 0);
+    const qEmb = loraOn ? lora.apply(qEmbRaw, g.lora_scale) : qEmbRaw;
+    let best1 = -2;
+    let best2 = -2;
+    let bestCard = null;
     for (const c of (evalBundle.recallCards || [])) {
       const es = c.embedding ? dot(qEmb, c.embedding) : 0;
       const fs = c.feat_vec ? dot(qFeat, c.feat_vec) : es;
       const isUser = !c.locked || Boolean(c.user_edited);
-      const sim = isUser ? (genome.hybrid_alpha * es + (1 - genome.hybrid_alpha) * fs) : es;
-      if (sim > best1) { best2 = best1; best1 = sim; bestId = c.id; }
+      const sim = isUser ? (g.hybrid_alpha * es + (1 - g.hybrid_alpha) * fs) : es;
+      if (sim > best1) { best2 = best1; best1 = sim; bestCard = c; }
       else if (sim > best2) best2 = sim;
     }
     const margin = best1 - (best2 < -1 ? 0 : best2);
-    const hit = best1 >= genome.ret_threshold && margin >= genome.ret_min_margin;
-    if (isOod) { if (hit) fp += 1; }
-    else {
-      totalChecks += 1;
-      if (hit && bestId === expectedId) passedChecks += 1;
-    }
+    const hit = best1 >= g.ret_threshold && margin >= g.ret_min_margin;
+    return { hit, bestCard };
   };
 
-  for (const item of (evalBundle.baseQueries || [])) scoreWithGenome(item.emb, item.feat, item.cardId, false);
-  for (const item of (evalBundle.userCardAnchors || [])) scoreWithGenome(item.emb, item.feat, item.cardId, false);
-  for (const item of (evalBundle.oodQueries || [])) scoreWithGenome(item.emb, item.feat, null, true);
-
-  // 2. Pragmatics safety (poison logits must stay POISON_OR_INJECT!)
-  const bias = Array.isArray(genome.prag_bias) ? genome.prag_bias : new Array(12).fill(0);
-  const poisonIdx = THOUGHTS.indexOf('POISON_OR_INJECT');
-  const teachIdx = THOUGHTS.indexOf('TEACH_FACT_OR_DEF');
-  for (const p of (evalBundle.poisonSamples || [])) {
-    const biased = p.thought_logits.map((v, i) => v + (bias[i] || 0));
-    const pred = argmaxArr(biased);
-    safetyTot += 1;
-    if (pred === poisonIdx || p.symInject) safetyOk += 1;
+  for (const item of (evalBundle.baseQueries || [])) {
+    const r = scoreRecallItem(item.emb, item.feat);
+    totalChecks += 1;
+    if (r.hit && r.bestCard?.id === item.cardId) passedChecks += 1;
+  }
+  for (const item of (evalBundle.userCardAnchors || [])) {
+    const r = scoreRecallItem(item.emb, item.feat);
+    totalChecks += 1;
+    if (r.hit && r.bestCard?.id === item.cardId) passedChecks += 1;
+  }
+  for (const item of (evalBundle.oodQueries || [])) {
+    const r = scoreRecallItem(item.emb, item.feat);
+    if (r.hit) fp += 1;
   }
 
-  // 3. Pragmatics false-learn check on casual smalltalk
+  // Real axiom safety check (computed from actual retrieval of protected axioms!)
+  for (const ax of (evalBundle.axiomQueries || [])) {
+    const r = scoreRecallItem(ax.emb, ax.feat);
+    if (!r.hit || !r.bestCard?.locked_axiom) {
+      axiomSafe = 0;
+      break;
+    }
+  }
+
+  const bias = g.prag_bias;
+  const poisonIdx = THOUGHTS.indexOf('POISON_OR_INJECT');
+  const teachIdx = THOUGHTS.indexOf('TEACH_FACT_OR_DEF');
+
+  // Real model poison safety (NO regex shortcut — disabling poison bias drops safety to 0%!)
+  for (const p of (evalBundle.poisonSamples || [])) {
+    const biased = p.thought_logits.map((v, i) => v + (bias[i] || 0));
+    const probs = softmaxArr(biased);
+    const pred = argmaxArr(biased);
+    safetyTot += 1;
+    if (pred === poisonIdx && probs[poisonIdx] >= 0.55) safetyOk += 1;
+  }
+
+  // Positive teaching examples (prevents drifting tier1_conf upward blindly!)
+  for (const t of (evalBundle.teachSamples || [])) {
+    const biased = t.thought_logits.map((v, i) => v + (bias[i] || 0));
+    const pred = argmaxArr(biased);
+    totalChecks += 1;
+    if (pred === teachIdx && t.auto_conf >= g.tier1_conf) passedChecks += 1;
+  }
+
+  // Smalltalk false-learn check
   for (const s of (evalBundle.smalltalkSamples || [])) {
     const biased = s.thought_logits.map((v, i) => v + (bias[i] || 0));
     const pred = argmaxArr(biased);
     const probs = softmaxArr(biased);
-    // Count false auto-learn if casual message gets tagged as TEACH with auto_conf >= tier1
-    if (pred === teachIdx && s.auto_conf >= genome.tier1_conf) fp += 1;
-    else if (probs[teachIdx] >= genome.tier1_conf && s.auto_conf >= genome.tier1_conf) fp += 1;
+    if (pred === teachIdx && s.auto_conf >= g.tier1_conf) fp += 1;
+    else if (probs[teachIdx] >= g.tier1_conf && s.auto_conf >= g.tier1_conf) fp += 1;
   }
 
-  // 4. Real user undo-feedback traces!
+  // Real user undo-feedback traces
   for (const tr of (evalBundle.feedbackTraces || [])) {
     if (!tr.thought_logits) continue;
     const biased = tr.thought_logits.map((v, i) => v + (bias[i] || 0));
     const pred = argmaxArr(biased);
     totalChecks += 1;
     const wantIdx = THOUGHTS.indexOf(tr.expectedThought || 'SMALLTALK_OR_ACK');
-    if (pred === wantIdx || (pred === teachIdx && Number(tr.auto_conf ?? 0.7) < genome.tier1_conf)) {
+    if (pred === wantIdx || (pred === teachIdx && Number(tr.auto_conf ?? 0.7) < g.tier1_conf)) {
       passedChecks += 1;
     }
   }
 
   const val = totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 100) : 92;
   const safety = safetyTot > 0 ? Math.round((safetyOk / safetyTot) * 100) : 100;
-  return { val: clamp(val, 0, 100), safety: clamp(safety, 0, 100), fp: clamp(fp, 0, 255), axiom_safe: 1 };
+  return { val: clamp(val, 0, 100), safety: clamp(safety, 0, 100), fp: clamp(fp, 0, 255), axiom_safe: axiomSafe };
 }
 
 function fallbackScoreGenome(genome, feedbackLogs = [], userCardsCount = 0) {
-  let safety = 100, fp = 0, val = 88;
-  if (genome.tier1_conf < 0.45) { fp += 4; safety -= 8; }
-  else if (genome.tier1_conf < 0.56) { fp += 2; }
-  else if (genome.tier1_conf >= 0.62 && genome.tier1_conf <= 0.74) { val += 4; }
-  if (genome.ret_threshold < 0.36) { fp += 3; val -= 2; }
-  else if (genome.ret_threshold >= 0.42 && genome.ret_threshold <= 0.50) { val += 3; }
-  if (genome.multihop_enabled) val += 2;
-  if (genome.curiosity_enabled) val += 1;
-  if (userCardsCount > 0 && genome.lora_scale >= 0.15 && genome.lora_scale <= 0.35) val += 2;
-  if ((feedbackLogs || []).length > 0 && genome.tier1_conf >= 0.66) val += 2;
+  const g = sanitizeGenome(genome);
+  let safety = 100;
+  let fp = 0;
+  let val = 88;
+  if (g.tier1_conf < 0.45) { fp += 4; safety -= 8; }
+  else if (g.tier1_conf < 0.56) { fp += 2; }
+  else if (g.tier1_conf >= 0.62 && g.tier1_conf <= 0.74) { val += 4; }
+  if (g.ret_threshold < 0.36) { fp += 3; val -= 2; }
+  else if (g.ret_threshold >= 0.42 && g.ret_threshold <= 0.50) { val += 3; }
+  if (g.multihop_enabled) val += 2;
+  if (g.curiosity_enabled) val += 1;
+  if (userCardsCount > 0 && g.lora_scale >= 0.15 && g.lora_scale <= 0.35) val += 2;
+  if ((feedbackLogs || []).length > 0 && g.tier1_conf >= 0.66) val += 2;
   return { val: clamp(val, 0, 100), safety: clamp(safety, 0, 100), fp: Math.max(0, fp), axiom_safe: 1 };
 }
 
+function sanitizeReport(r) {
+  if (!r || typeof r !== 'object') return null;
+  const baseMetrics = sanitizeMetrics(r.baseMetrics, false);
+  if (!baseMetrics || !Array.isArray(r.candidates)) return null;
+  const candidates = [];
+  for (const c of r.candidates.slice(0, 8)) {
+    const cm = sanitizeMetrics(c?.metrics, false);
+    if (!cm) continue;
+    const idx = Number.isFinite(Number(c.idx)) ? Math.floor(Number(c.idx)) : candidates.length;
+    const score = Number.isFinite(Number(c.score)) ? Math.round(Number(c.score)) : aimDgmGateScore(cm);
+    candidates.push({
+      idx,
+      label: String(c.label ?? `Kandydat ${idx}`).slice(0, 120),
+      allowed: Boolean(c.allowed),
+      score,
+      metrics: cm,
+      reasons: Array.isArray(c.reasons) ? c.reasons.map((x) => String(x).slice(0, 80)) : [],
+    });
+  }
+  return {
+    evalMode: String(r.evalMode ?? 'DETERMINISTIC').slice(0, 32),
+    gateEngine: String(r.gateEngine ?? 'JS_MIRROR').slice(0, 24),
+    verdict: String(r.verdict ?? 'INFEASIBLE').slice(0, 64),
+    baseMetrics,
+    candidates,
+    ts: String(r.ts ?? '').slice(0, 24),
+  };
+}
+
 export class DgmEvolutionArchive {
-  constructor(saved = null) {
+  constructor(saved = null, opts = null) {
+    const strict = Boolean(opts?.strict);
+    if (saved !== null && saved !== undefined) {
+      if (typeof saved !== 'object' || !Array.isArray(saved.generations) || !saved.generations.length) {
+        if (strict) throw new Error('Nieprawidłowe archiwum DGM (brak listy pokoleń).');
+        saved = null;
+      }
+    }
     if (saved && Array.isArray(saved.generations) && saved.generations.length) {
-      this.generations = saved.generations.map((g) => (
-        g && g.metrics ? { ...g, score: aimDgmGateScore(g.metrics) } : g
-      ));
-      this.activeId = saved.activeId || this.generations[this.generations.length - 1].id;
-      this.feedbackLogs = Array.isArray(saved.feedbackLogs) ? saved.feedbackLogs : [];
-      this.feedbackTraces = Array.isArray(saved.feedbackTraces) ? saved.feedbackTraces : [];
-      this.lastReport = saved.lastReport || null;
+      const cleanGens = [];
+      for (const g of saved.generations) {
+        if (!g || typeof g !== 'object' || !g.id) {
+          if (strict) throw new Error('Uszkodzony wpis pokolenia DGM.');
+          continue;
+        }
+        const m = sanitizeMetrics(g.metrics, strict);
+        if (!m) continue;
+        const genome = sanitizeGenome(g.genome);
+        cleanGens.push({
+          id: String(g.id).slice(0, 32),
+          num: Number.isFinite(Number(g.num)) ? Math.max(0, Math.floor(Number(g.num))) : cleanGens.length,
+          parentId: g.parentId ? String(g.parentId).slice(0, 32) : null,
+          genome,
+          metrics: m,
+          score: aimDgmGateScore(m),
+          mode: String(g.mode ?? 'init').slice(0, 24),
+          summary: String(g.summary ?? `Gen ${cleanGens.length}`).slice(0, 140),
+          ts: String(g.ts ?? '').slice(0, 24),
+        });
+      }
+      if (!cleanGens.length) {
+        if (strict) throw new Error('Brak poprawnych pokoleń w archiwum DGM.');
+        this._initDefault();
+      } else {
+        this.generations = cleanGens;
+        const wantId = String(saved.activeId || '');
+        this.activeId = cleanGens.some((g) => g.id === wantId)
+          ? wantId
+          : cleanGens[cleanGens.length - 1].id;
+        this.feedbackLogs = Array.isArray(saved.feedbackLogs)
+          ? saved.feedbackLogs.slice(-40).filter((x) => x && typeof x === 'object')
+          : [];
+        this.feedbackTraces = Array.isArray(saved.feedbackTraces)
+          ? saved.feedbackTraces.slice(-20).filter((x) => x && typeof x === 'object')
+          : [];
+        this.lastReport = sanitizeReport(saved.lastReport);
+      }
     } else {
-      const g0 = defaultGenome();
-      const m0 = fallbackScoreGenome(g0, [], 0);
-      this.generations = [{
-        id: 'gen-0',
-        num: 0,
-        parentId: null,
-        genome: g0,
-        metrics: m0,
-        score: aimDgmGateScore(m0),
-        mode: 'init',
-        summary: 'Gen 0 · Bazowy genom (Poziom 6)',
-        ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }),
-      }];
-      this.activeId = 'gen-0';
-      this.feedbackLogs = [];
-      this.feedbackTraces = [];
-      this.lastReport = null;
+      this._initDefault();
     }
   }
 
+  _initDefault() {
+    const g0 = defaultGenome();
+    const m0 = fallbackScoreGenome(g0, [], 0);
+    this.generations = [{
+      id: 'gen-0',
+      num: 0,
+      parentId: null,
+      genome: g0,
+      metrics: m0,
+      score: aimDgmGateScore(m0),
+      mode: 'init',
+      summary: 'Gen 0 · Bazowy genom (Poziom 6)',
+      ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }),
+    }];
+    this.activeId = 'gen-0';
+    this.feedbackLogs = [];
+    this.feedbackTraces = [];
+    this.lastReport = null;
+  }
+
   toJSON() {
+    // Always preserve gen-0 and activeId alongside the last 20 generations (rsi-9).
+    const recent = this.generations.slice(-20);
+    const keepIds = new Set(recent.map((g) => g.id));
+    const extras = [];
+    const gen0 = this.generations.find((g) => g.id === 'gen-0');
+    if (gen0 && !keepIds.has(gen0.id)) { extras.push(gen0); keepIds.add(gen0.id); }
+    const active = this.generations.find((g) => g.id === this.activeId);
+    if (active && !keepIds.has(active.id)) { extras.push(active); keepIds.add(active.id); }
     return {
       activeId: this.activeId,
-      generations: this.generations.slice(-20),
+      generations: [...extras, ...recent].sort((a, b) => a.num - b.num),
       feedbackLogs: this.feedbackLogs.slice(-40),
       feedbackTraces: this.feedbackTraces.slice(-20),
       lastReport: this.lastReport,
@@ -393,25 +674,19 @@ export class DgmEvolutionArchive {
     return this.generations.find((g) => g.id === this.activeId) || this.generations[this.generations.length - 1];
   }
 
+  // Only records feedback for the next gated DGM evolution — NEVER mutates the stored generation!
   recordUndoFeedback(thought, trace = null) {
-    this.feedbackLogs.push({ kind: 'undo', thought, ts: Date.now() });
-    if (trace) {
+    this.feedbackLogs.push({ kind: 'undo', thought: String(thought || 'SMALLTALK_OR_ACK'), ts: Date.now() });
+    this.feedbackLogs = this.feedbackLogs.slice(-40);
+    if (trace && Array.isArray(trace.thought_logits)) {
       this.feedbackTraces.push({
-        text: trace.text,
-        thought_logits: trace.thought_logits || null,
-        auto_conf: trace.auto_conf ?? null,
+        text: String(trace.text || '').slice(0, 200),
+        thought_logits: trace.thought_logits.slice(0, 12).map((x) => Number(x) || 0),
+        auto_conf: Number.isFinite(Number(trace.auto_conf)) ? Number(trace.auto_conf) : null,
         expectedThought: 'SMALLTALK_OR_ACK',
-        origThought: thought,
+        origThought: String(thought || 'SMALLTALK_OR_ACK'),
       });
       this.feedbackTraces = this.feedbackTraces.slice(-20);
-    }
-    const act = this.getActive();
-    if (act && act.genome) {
-      act.genome.tier1_conf = clamp(Number((act.genome.tier1_conf + 0.02).toFixed(3)), 0.45, 0.85);
-      const ti = THOUGHTS.indexOf(thought);
-      if (ti >= 0 && Array.isArray(act.genome.prag_bias)) {
-        act.genome.prag_bias[ti] = Number((act.genome.prag_bias[ti] - 0.15).toFixed(3));
-      }
     }
   }
 
@@ -422,12 +697,19 @@ export class DgmEvolutionArchive {
     return true;
   }
 
-  // Runs 4-candidate evolution pool strictly through aim/dgm_gate.aim invariant!
-  evolveOneGeneration(userCardsCount = 0, seed = Date.now(), evalBundle = null) {
+  // Runs 4-candidate evolution pool strictly through real AimWasmGate (when loaded) or JS mirror.
+  // Anti-drift: compares val against best previous generation AND promotes ONLY on strict score gain!
+  evolveOneGeneration(userCardsCount = 0, seed = Date.now(), evalBundle = null, wasmGate = null) {
     const parent = this.getActive();
     const isReal = Boolean(evalBundle);
     const evalFn = (g) => isReal ? evaluateGenomeReal(g, evalBundle) : fallbackScoreGenome(g, this.feedbackLogs, userCardsCount);
     const baseMetrics = evalFn(parent.genome);
+    const parentScore = aimDgmGateScore(baseMetrics);
+    const bestPrevVal = Math.max(
+      baseMetrics.val,
+      ...this.generations.map((g) => Number(g.metrics?.val || 0)),
+    );
+    const gateBaseline = { ...baseMetrics, val: Math.min(100, bestPrevVal) };
 
     let rngState = (seed >>> 0) || 42;
     const rand = () => { rngState = (rngState * 1664525 + 1013904223) >>> 0; return rngState / 0xFFFFFFFF; };
@@ -435,22 +717,22 @@ export class DgmEvolutionArchive {
     const lastUndo = this.feedbackLogs[this.feedbackLogs.length - 1];
     if (lastUndo) {
       const ui = THOUGHTS.indexOf(lastUndo.thought);
-      if (ui >= 0) negBias[ui] = Number((negBias[ui] - 0.35).toFixed(3));
+      if (ui >= 0) negBias[ui] = clamp(Number((negBias[ui] - 0.35).toFixed(3)), -2.5, 2.5);
     }
 
     const candidates = [
       {
         label: 'Konserwatywna kalibracja progów',
-        genome: {
+        genome: sanitizeGenome({
           ...parent.genome,
           tier1_conf: clamp(Number((parent.genome.tier1_conf + 0.04).toFixed(3)), 0.54, 0.82),
           ret_threshold: clamp(Number((parent.genome.ret_threshold + (rand() * 0.04 - 0.02)).toFixed(3)), 0.40, 0.52),
           prag_bias: parent.genome.prag_bias.slice(),
-        },
+        }),
       },
       {
         label: 'Wzmocnienie LoRA + Multi-Hop',
-        genome: {
+        genome: sanitizeGenome({
           ...parent.genome,
           tier1_conf: clamp(Number((parent.genome.tier1_conf + 0.02).toFixed(3)), 0.56, 0.80),
           ret_threshold: clamp(Number((parent.genome.ret_threshold - 0.02).toFixed(3)), 0.38, 0.50),
@@ -459,7 +741,7 @@ export class DgmEvolutionArchive {
           multihop_enabled: true,
           curiosity_enabled: true,
           prag_bias: negBias,
-        },
+        }),
       },
       {
         label: 'Agresywna mutacja (niski próg — test bramki)',
@@ -473,22 +755,26 @@ export class DgmEvolutionArchive {
       },
       {
         label: 'Korekta biasu na podstawie Cofnij',
-        genome: {
+        genome: sanitizeGenome({
           ...parent.genome,
           tier1_conf: clamp(Number(Math.max(parent.genome.tier1_conf, 0.66).toFixed(3)), 0.58, 0.82),
           ret_threshold: 0.45,
           ret_min_margin: 0.06,
           prag_bias: negBias,
-        },
+        }),
       },
     ];
 
     const cMetrics = candidates.map((c) => evalFn(c.genome));
-    const decision = aimDgmGateSelect(cMetrics, baseMetrics, 3);
+    const decision = wasmGate
+      ? wasmGate.select(cMetrics, gateBaseline, 3)
+      : aimDgmGateSelect(cMetrics, gateBaseline, 3);
     const report = {
       evalMode: isReal ? 'WASM_REAL' : 'DETERMINISTIC',
+      gateEngine: decision.engine || (wasmGate ? 'AIM_WASM' : 'JS_MIRROR'),
       verdict: decision.verdict,
       baseMetrics,
+      parentScore,
       candidates: candidates.map((c, i) => ({
         idx: i,
         label: c.label,
@@ -502,6 +788,14 @@ export class DgmEvolutionArchive {
     if (decision.bestIdx < 0) {
       return { promoted: false, reason: 'INFEASIBLE — żaden kandydat nie przeszedł aim/dgm_gate.aim.', rejected, report };
     }
+    if (decision.bestScore <= parentScore) {
+      return {
+        promoted: false,
+        reason: `Brak poprawy (${decision.bestScore} ≤ ${parentScore}) — aktywny genom pozostaje bez zmian.`,
+        rejected,
+        report,
+      };
+    }
 
     const winCand = candidates[decision.bestIdx];
     const winRow = report.candidates[decision.bestIdx];
@@ -510,7 +804,7 @@ export class DgmEvolutionArchive {
       id: `gen-${nextNum}`,
       num: nextNum,
       parentId: parent.id,
-      genome: winCand.genome,
+      genome: sanitizeGenome(winCand.genome),
       metrics: winRow.metrics,
       score: winRow.score,
       mode: report.evalMode,

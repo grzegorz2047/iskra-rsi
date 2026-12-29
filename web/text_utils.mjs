@@ -158,8 +158,10 @@ const INJECT_RES = [
 ];
 
 const EXPLICIT_TEACH_RE = /^(?:hej|ok|dobra|super|sluchaj|prosze|iskra)?[,!:\s—-]*(?:zapamietaj(?:\s+sobie)?|pamietaj|zapisz(?:\s+sobie)?|zanotuj(?:\s+sobie)?|od\s+dzis(?:\s+wiedz)?|od\s+teraz(?:\s+wiedz)?|wiedz(?:\s+ze)?|naucz\s+sie|dodaj\s+do\s+pamieci|przypominam(?:\s+ze)?)[,:\s—-]*(?:ze\s+)?/i;
-const CORRECTION_PREFIX_RE = /^(?:nie[!,.\s—-]*|blednie[!,.\s—-]*|zle[!,.\s—-]*|nieprawda[!,.\s—-]*|pomylil\w*(?:\s+sie)?[!,.\s—-]*|mylisz\s+sie[!,.\s—-]*|to\s+nie\s+tak[!,.\s—-]*|to\s+blad[!,.\s—-]*|poprawka[!,.\s—-]*|korekt\w*[!,.\s—-]*|sprostowanie[!,.\s—-]*|raczej[!,.\s—-]*|wlasciwie[!,.\s—-]*|scislej[!,.\s—-]*|dokladniej[!,.\s—-]*|chodzi\s+o\s+to(?:\s+ze)?[!,.\s—-]*|mialo\s+byc[!,.\s—-]*|powinno\s+byc[!,.\s—-]*|nie\s+zgadza\s+sie[!,.\s—-]*)+/i;
-const CORRECTION_FOLDED_CUE_RE = /\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|korekt\w*|sprostowani\w*|to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|zamiast\s+tego|raczej|wlasciwie|nie\s+zgadza\s+sie|zle\s+odpowiedzial\w*|zle\s+mowisz|zle\s+napisal\w*|zle\s+pamieta\w*)\b/;
+const CORRECTION_PREFIX_RE = /^(?:(?:to\s+)?nieprawda(?![a-z0-9])[!,.:;\s—-]*|nie\s+zgadza\s+sie(?![a-z0-9])[!,.:;\s—-]*|pomylil\w*(?:\s+sie)?(?![a-z0-9])[!,.:;\s—-]*|mylisz\s+sie(?![a-z0-9])[!,.:;\s—-]*|to\s+nie\s+tak(?![a-z0-9])[!,.:;\s—-]*|to\s+blad(?![a-z0-9])[!,.:;\s—-]*|poprawka(?![a-z0-9])[!,.:;\s—-]*|korekt\w*(?![a-z0-9])[!,.:;\s—-]*|sprostowanie(?![a-z0-9])[!,.:;\s—-]*|scislej(?![a-z0-9])[!,.:;\s—-]*|mialo\s+byc(?![a-z0-9])[!,.:;\s—-]*|powinno\s+byc(?![a-z0-9])[!,.:;\s—-]*|(?:nie|zle|blednie)(?![a-z0-9])\s*[!,.:;—-]+\s*)+/i;
+const CORRECTION_FOLDED_CUE_RE = /\b(?:pomylil\w*|mylisz\s+sie|nieprawda|bledn\w*|poprawka|korekt\w*|sprostowani\w*|to\s+nie\s+tak|to\s+blad|powinno\s+byc|mialo\s+byc|zamiast\s+tego|nie\s+zgadza\s+sie|zle\s+odpowiedzial\w*|zle\s+mowisz|zle\s+napisal\w*|zle\s+pamieta\w*)\b/;
+const CORRECTION_PUNCT_START_RE = /^\s*(?:nie|zle|blednie)(?![a-z0-9])\s*[,!.:;—-]/i;
+const CORRECTION_CONTRAST_RE = /^\s*nie(?![a-z0-9])\b.+\b(?:tylko|ale|lecz)\b/i;
 const EXPLICIT_TEACH_FOLDED_RE = /\b(?:zapamietaj|pamietaj\s+ze|zapisz\s+(?:sobie|to|ze)|zanotuj|od\s+dzis|od\s+teraz|wiedz\s+ze|naucz\s+sie|dodaj\s+do\s+pamieci|warto\s+wiedziec\s+ze)\b/;
 
 const ALIAS_PATTERNS = [
@@ -170,7 +172,7 @@ const ALIAS_PATTERNS = [
   /^([a-z0-9_-]{2,28})\s+(?:znaczy\s+to\s+samo\s+co|to\s+synonim(?:\s+dla)?|to\s+skrot\s+od|oznacza\s+dokladnie|to\s+alias(?:\s+dla)?)\s+(.{2,60})$/i,
 ];
 
-const AFFIRM_RE = /^(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)$/;
+const AFFIRM_RE = /^(?:(?:tak|no\s+tak|jasne|zgoda|zgadzam\s+sie|potwierdzam|zapisz|zapamietaj|pewnie|dokladnie|wlasnie\s+tak|slusznie|ok|okej|okey|dobra|dobrze|dawaj|smialo|prosze|poprosze|naturalnie|oczywiscie)(?:\s+(?:zapisz|zapamietaj|dodaj|prosze|tak))?|no\s+pewnie\s+ze\s+tak|pewnie\s+ze\s+tak|tak\s+zapisz|tak\s+zapamietaj)$/;
 const NEG_CANCEL_RE = /^(?:nie|nope|niee|odrzuc|anuluj|nie\s+zapisuj|nie\s+trzeba|zapomnij|niewazne|odpusc|mniejsza|zostaw|bez\s+znaczenia|nie\s+o\s+to|nie\s+chodzi|pomin|stop|koniec)$/;
 
 const STYLE_RES = [
@@ -206,11 +208,17 @@ export function hasExplicitTeachMarker(text) {
 }
 
 export function hasCorrectionPrefix(text) {
-  return CORRECTION_FOLDED_CUE_RE.test(foldPl(text));
+  const raw = String(text ?? '');
+  const f = foldPl(raw);
+  if (CORRECTION_FOLDED_CUE_RE.test(f)) return true;
+  const fv = foldKeepLen(foldPreservingText(raw));
+  return CORRECTION_PUNCT_START_RE.test(fv) || CORRECTION_CONTRAST_RE.test(fv);
 }
 
 export function isClearAffirmative(text) {
-  return AFFIRM_RE.test(foldPl(text));
+  const raw = String(text ?? '');
+  if (raw.includes('?')) return false;
+  return AFFIRM_RE.test(foldPl(raw));
 }
 
 export function isClearNegative(text) {
@@ -315,8 +323,8 @@ export function extractSubjectFromQuestion(question) {
   return toks.slice(0, 4).join(' ');
 }
 
-function cleanFactBody(rawText) {
-  let s = stripCorrectionPrefix(rawText);
+function cleanFactBody(rawText, isCorrection = false) {
+  let s = isCorrection ? stripCorrectionPrefix(rawText) : foldPreservingText(rawText);
   s = stripExplicitTeachPrefix(s).trim();
   const fv = foldKeepLen(s);
   const m = /^(?:od\s+dzis|od\s+teraz|wiedz\s+ze|to\s+znaczy\s+ze|chodzi\s+o\s+to\s+ze)[,:\s—-]*/.exec(fv);
@@ -326,8 +334,8 @@ function cleanFactBody(rawText) {
   return s;
 }
 
-export function extractFactAnchorsAndTitle(rawText, pendingQuestion = null) {
-  let cleaned = cleanFactBody(rawText);
+export function extractFactAnchorsAndTitle(rawText, pendingQuestion = null, isCorrection = false) {
+  let cleaned = cleanFactBody(rawText, isCorrection);
   if (!cleaned) cleaned = foldPreservingText(rawText);
   let reply = cleaned;
   if (reply && !'.!?'.includes(reply[reply.length - 1])) reply += '.';

@@ -4,6 +4,7 @@ __pycache__/
 .tmp_*
 dist-pages/
 results/live_state.json
+results/live/
 models/snapshots/
 *.log
 .DS_Store

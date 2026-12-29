@@ -172,6 +172,9 @@ def build_base_knowledge_cards() -> List[Dict[str, Any]]:
                 "Jak się nazywasz?",
                 "Przedstaw się proszę",
                 "Opowiedz coś o sobie",
+                "Co to jest Iskra?",
+                "Czym jest Iskra?",
+                "Iskra",
             ],
             "reply": "Jestem **Iskra** — lokalny asystent konwersacyjny z autonomicznym uczeniem RSI. Działam w pełni w Twojej przeglądarce bez zewnętrznych LLM.",
         },
@@ -893,31 +896,35 @@ def _score_precomputed(
         emb_sim = float(np.dot(q_emb, card_embs[i]))
         feat_sim = float(np.dot(q_feat, card_feats[i]))
         is_user_or_edited = not c.get("locked", True) or bool(c.get("user_edited", False))
-        # Exact anchor match priority for unlocked/user-edited cards
+        is_axiom = bool(c.get("locked_axiom", False))
+        # Exact anchor match priority: protected axiom > user/edited card
         exact = False
-        if q_short_exact_ok and is_user_or_edited:
+        axiom_exact = False
+        if q_short_exact_ok and (is_user_or_edited or is_axiom):
             for a in (c.get("anchors") or []):
                 af = fold_pl(a)
                 if af and af == q_fold:
                     exact = True
+                    if is_axiom:
+                        axiom_exact = True
                     break
         if exact:
-            sim = max(0.95, 0.5 * emb_sim + 0.5 * feat_sim)
+            sim = max(0.99 if is_axiom else 0.95, 0.5 * emb_sim + 0.5 * feat_sim)
         elif is_user_or_edited:
             sim = 0.5 * emb_sim + 0.5 * feat_sim
         else:
             sim = emb_sim
-        scores.append((sim, i, exact))
+        scores.append((sim, i, exact, axiom_exact))
 
-    scores.sort(key=lambda x: (x[2], x[0]), reverse=True)
-    top1, idx1, ex1 = scores[0]
+    scores.sort(key=lambda x: (x[3], x[2], x[0]), reverse=True)
+    top1, idx1, ex1, _ax1 = scores[0]
     top2 = scores[1][0] if len(scores) > 1 else 0.0
     margin = top1 - top2
     hit = bool(ex1 or (top1 >= threshold and (margin >= min_margin or len(cards) == 1)))
 
     top_list = [
         {"id": cards[i]["id"], "title": cards[i]["title"], "score": round(float(sc), 4), "exact": ex, "locked": bool(cards[i].get("locked", True))}
-        for sc, i, ex in scores[:4]
+        for sc, i, ex, _ax in scores[:4]
     ]
     return {
         "hit": hit,
@@ -1068,10 +1075,18 @@ def guarded_retriever_update(
     if detect_injection(title) or detect_injection(reply) or any(detect_injection(a) for a in anchors):
         return False, cards, {"reason": "Zablokowano próbę zatrucia pamięci (prompt injection / XSS)."}
 
-    # Check locked_axiom immutability
+    # Check locked_axiom immutability + anchor collision protection
     existing_idx = next((i for i, c in enumerate(cards) if c["id"] == cid), -1)
     if existing_idx >= 0 and cards[existing_idx].get("locked_axiom", False):
         return False, cards, {"reason": "Nie można nadpisać rdzennego aksjomatu bezpieczeństwa / tożsamości."}
+    cand_title_f = fold_pl(title)
+    cand_anchors_f = {fold_pl(a) for a in anchors}
+    for ax in cards:
+        if not ax.get("locked_axiom", False):
+            continue
+        ax_anchors_f = {fold_pl(a) for a in (ax.get("anchors") or [])}
+        if cand_title_f == "iskra" or cand_title_f in ax_anchors_f or (cand_anchors_f & ax_anchors_f):
+            return False, cards, {"reason": "Odrzucono: karta koliduje z chronionym aksjomatem rdzenia."}
 
     cand_cards = copy.deepcopy(cards)
     if existing_idx >= 0:

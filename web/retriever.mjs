@@ -108,19 +108,25 @@ function scoreCards(qEmb, qFeat, qFold, cards, threshold, minMargin, hybridAlpha
     const embSim = c.embedding ? dot(qEmb, c.embedding) : 0;
     const featSim = c.feat_vec ? dot(qFeat, c.feat_vec) : embSim;
     const isUser = !c.locked || Boolean(c.user_edited);
+    const isAxiom = Boolean(c.locked_axiom);
     let exact = false;
-    if (qShortOk && isUser && Array.isArray(c.anchors)) {
+    let axiomExact = false;
+    if (qShortOk && (isUser || isAxiom) && Array.isArray(c.anchors)) {
       for (const a of c.anchors) {
         const af = foldPl(a);
-        if (af && af === qFold) { exact = true; break; }
+        if (af && af === qFold) {
+          exact = true;
+          if (isAxiom) axiomExact = true;
+          break;
+        }
       }
     }
     const sim = exact
-      ? Math.max(0.95, ha * embSim + (1 - ha) * featSim)
+      ? Math.max(isAxiom ? 0.99 : 0.95, ha * embSim + (1 - ha) * featSim)
       : (isUser ? ha * embSim + (1 - ha) * featSim : embSim);
-    arr.push({ sim, idx: i, exact });
+    arr.push({ sim, idx: i, exact, axiomExact });
   }
-  arr.sort((a, b) => (b.exact ? 1 : 0) - (a.exact ? 1 : 0) || (b.sim - a.sim));
+  arr.sort((a, b) => (b.axiomExact ? 1 : 0) - (a.axiomExact ? 1 : 0) || (b.exact ? 1 : 0) - (a.exact ? 1 : 0) || (b.sim - a.sim));
   const top1 = arr[0].sim;
   const idx1 = arr[0].idx;
   const ex1 = arr[0].exact;

@@ -62,6 +62,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(ROOT, "web")
 MODELS_DIR = os.path.join(ROOT, "models")
 RESULTS_DIR = os.path.join(ROOT, "results")
+LIVE_DIR = os.path.join(RESULTS_DIR, "live")
+DOCS_DIR = os.path.join(ROOT, "docs")
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -161,23 +163,21 @@ class IskraStateStore:
 
     def __init__(self, fresh: bool = False):
         self.lock = threading.Lock()
-        self.live_state_path = os.path.join(RESULTS_DIR, "live_state.json")
-        self.cards_index_path = os.path.join(MODELS_DIR, "cards_index.json")
-        self.prag_onnx_path = os.path.join(MODELS_DIR, "chat_pragmatics.onnx")
-        self.prag_weights_path = os.path.join(MODELS_DIR, "pragmatics_weights.npz")
+        os.makedirs(LIVE_DIR, exist_ok=True)
+        self.live_state_path = os.path.join(LIVE_DIR, "live_state.json")
+        self.cards_index_path = os.path.join(LIVE_DIR, "cards_index.json")
+        self.prag_onnx_path = os.path.join(LIVE_DIR, "chat_pragmatics.onnx")
+        self.prag_weights_path = os.path.join(LIVE_DIR, "pragmatics_weights.npz")
         self.recall_weights_path = os.path.join(MODELS_DIR, "recall_weights.npz")
         self.replay_pool_path = os.path.join(RESULTS_DIR, "pragmatics_replay_pool.json")
         self.bench_path = os.path.join(RESULTS_DIR, "pragmatics_rsi_benchmark.json")
-        self.snaps_dir = os.path.join(MODELS_DIR, "snapshots")
+        self.snaps_dir = os.path.join(LIVE_DIR, "snapshots")
         os.makedirs(self.snaps_dir, exist_ok=True)
 
+        # Always read base trained model directly from read-only models/ (never overwrite tracked files!)
         self.recall_model = ChatRetrieverMLP.load_weights(self.recall_weights_path)
-        self.base_prag_weights_path = os.path.join(self.snaps_dir, "prag_v1.npz")
-        self.base_prag_onnx_path = os.path.join(self.snaps_dir, "prag_v1.onnx")
-        if not os.path.exists(self.base_prag_weights_path):
-            _atomic_copy(self.prag_weights_path, self.base_prag_weights_path)
-        if not os.path.exists(self.base_prag_onnx_path):
-            _atomic_copy(self.prag_onnx_path, self.base_prag_onnx_path)
+        self.base_prag_weights_path = os.path.join(MODELS_DIR, "pragmatics_weights.npz")
+        self.base_prag_onnx_path = os.path.join(MODELS_DIR, "chat_pragmatics.onnx")
 
         with open(self.replay_pool_path, "r", encoding="utf-8") as f:
             pool = json.load(f)
@@ -663,7 +663,14 @@ def make_handler(store: IskraStateStore, bound_port: int):
 
             if p.startswith("/models/"):
                 rel = p[len("/models/"):]
-                base_dir = MODELS_DIR
+                live_candidate = os.path.normpath(os.path.join(LIVE_DIR, rel))
+                if live_candidate.startswith(os.path.normpath(LIVE_DIR) + os.sep) and os.path.isfile(live_candidate):
+                    base_dir = LIVE_DIR
+                else:
+                    base_dir = MODELS_DIR
+            elif p.startswith("/docs/"):
+                rel = p[len("/docs/"):]
+                base_dir = DOCS_DIR
             elif p.startswith("/results/"):
                 rel = p[len("/results/"):]
                 base_dir = RESULTS_DIR

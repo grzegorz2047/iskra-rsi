@@ -1,6 +1,6 @@
 // Poziom 2+3: Graf Wiedzy (trójki), Multi-Hop Solver 1/2/3-Hop, fleksja polska,
 // koreferencja, wykrywanie sprzeczności i wizualizacja SVG.
-import { foldPl } from './text_utils.mjs';
+import { foldPl, stripExplicitTeachPrefix } from './text_utils.mjs';
 
 export function createEmptyGraph() {
   return { triples: [], conflicts: [] };
@@ -11,9 +11,14 @@ function cleanVal(v) {
 }
 
 // General Polish suffix stemmer for inflection-robust entity matching (no hardcoded entity lists!).
+// Handles 4-letter genitives like Lisa->Lis, Sowy->Sow without conflating Jan/Janina or Kos/Kosmos.
 export function stemPlWord(rawWord) {
   const w = foldPl(rawWord);
-  if (w.length <= 4) return w;
+  if (w.length <= 3) return w;
+  if (w.length === 4) {
+    if (/[auye]$/.test(w)) return w.slice(0, 3);
+    return w;
+  }
   for (const sx of ['ami', 'ach', 'ego', 'emu', 'owi', 'iem', 'iom', 'owej', 'ych', 'ich', 'ej', 'ie', 'em', 'om', 'ow', 'a', 'u', 'y', 'i', 'e']) {
     if (w.endsWith(sx) && w.length - sx.length >= 4) {
       return w.slice(0, w.length - sx.length);
@@ -21,6 +26,14 @@ export function stemPlWord(rawWord) {
   }
   return w;
 }
+
+const GENERIC_TYPE_WORDS = new Set([
+  'projekt', 'projektu', 'projektem', 'projektowi', 'projekcie',
+  'aplikacja', 'aplikacji', 'aplikacje',
+  'firma', 'firmy', 'firmie', 'firme',
+  'zespol', 'zespolu', 'zespole', 'zespolem',
+  'system', 'systemu', 'modul', 'modulu',
+]);
 
 function normSubj(s) {
   const c = cleanVal(s);
@@ -32,46 +45,60 @@ function normSubj(s) {
     .trim();
 }
 
-function subjKey(s) {
+function coreStems(s) {
   const f = foldPl(s)
-    .replace(/\b(?:projektu|projektem|projektowi|projekcie)\b/g, 'projekt')
-    .replace(/\b(?:aplikacji|aplikacja|aplikacje)\b/g, 'aplikacja')
-    .replace(/\b(?:firmy|firma|firmie|firme)\b/g, 'firma')
-    .replace(/\b(?:zespolu|zespole|zespolem)\b/g, 'zespol')
-    .replace(/\b(?:lidera|liderem|liderowi|liderze)\b/g, 'lider')
+    .replace(/\b(?:lidera|liderem|liderowi|liderze|liderka|liderki|liderke)\b/g, 'lider')
+    .replace(/\b(?:szefa|szefem|szefowa|szefowej|szefowe)\b/g, 'szef')
     .replace(/\b(?:siedzibe|siedziby|siedziba)\b/g, 'siedziba')
     .trim();
-  if (!f) return '';
-  return f.split(/\s+/).map(stemPlWord).join(' ');
+  if (!f) return [];
+  const raw = f.split(/\s+/).filter(Boolean);
+  const filtered = raw.filter((w) => !GENERIC_TYPE_WORDS.has(w));
+  const use = filtered.length ? filtered : raw;
+  return use.map(stemPlWord);
 }
 
-function subjectMatches(a, b) {
-  const ka = subjKey(a);
-  const kb = subjKey(b);
-  if (!ka || !kb) return false;
-  if (ka === kb) return true;
-  if (ka.includes(kb) || kb.includes(ka)) return true;
-  const ta = ka.split(' ').filter((w) => w.length >= 4);
-  const tb = kb.split(' ').filter((w) => w.length >= 4);
-  if (!ta.length || !tb.length) return false;
-  const lastA = ta[ta.length - 1];
-  const lastB = tb[tb.length - 1];
-  return lastA === lastB && ta.every((w) => tb.includes(w)) || tb.every((w) => ta.includes(w));
+function subjKey(s) {
+  return coreStems(s).join(' ');
+}
+
+// Strict exact equality of core stems (prevents Jan/Janina, Kos/Kosmos, Anna Nowak/Jan Nowak, Sowa/Sowa Mała!).
+export function subjectMatches(a, b) {
+  const ka = coreStems(a);
+  const kb = coreStems(b);
+  if (!ka.length || !kb.length) return false;
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    if (ka[i] !== kb[i]) return false;
+  }
+  return true;
 }
 
 function splitClauses(rawText) {
   const s = String(rawText ?? '').trim();
   if (!s) return [];
-  // Split on sentence punctuation, semicolons, or Polish relative/joining clauses (", który", "; ")
   return s
-    .split(/(?<=[.!?])\s+|\s*;\s*|\s*,\s*(?=(?:który|ktora|która|ktory|a\s+lider|a\s+siedzib|a\s+jej|a\s+jego))/i)
+    .split(/(?<=[.!?])\s+|\s*;\s*|\s*,\s*(?=(?:który|ktora|która|ktory|a\s+lider|a\s+liderk|a\s+szef|a\s+siedzib|a\s+jej|a\s+jego))/i)
     .map((x) => x.trim().replace(/[.!?]+$/, ''))
     .filter((x) => x.length >= 5);
 }
 
-function extractClauseTriple(clause, fallbackSubject = '') {
-  const raw = String(clause ?? '').trim().replace(/[.!?]+$/, '');
+const LEADER_ROLE_NOM = '(?:liderem|liderk[aą]|szefem|szefow[aą]|twórcą|tworca|twórczynią|tworczynia|autorem|autork[aą]|właścicielem|wlascicielem|właścicielk[aą]|wlascicielk[aą]|opiekunem|opiekunk[aą])';
+const LEADER_ROLE_GEN = '(?:lidera|liderki|szefa|szefowej|twórcy|tworcy|twórczyni|tworczyni|autora|autorki|właściciela|wlasciciela|właścicielki|wlascicielki|opiekuna|opiekunki)';
+const LEADER_ROLE_ANY = '(?:lider|liderk[aąi]|szef|szefow[aą]|szefowej|twórca|tworca|twórczyni|tworczyni|autor|autork[aąi]|właściciel|wlasciciel|właścicielk[aąi]|wlascicielk[aąi]|opiekun|opiekunk[aąi])';
+
+function extractClauseTriple(clause, fallbackSubject = '', opts = null) {
+  let raw = String(clause ?? '').trim().replace(/[.!?]+$/, '');
   if (!raw || raw.includes('?')) return null;
+
+  // Strip explicit teach prefix ("Zapamiętaj, że ...") so it never pollutes the subject!
+  raw = stripExplicitTeachPrefix(raw).trim();
+  if (!raw) return null;
+
+  // Reject negations, indirect questions, and hypotheticals in the graph!
+  const fc = foldPl(raw);
+  if (/\b(?:nie|czy|moze|gdyby|zalozmy|chyba|ciekawe|wyobraz)\b/.test(fc)) return null;
+
   const make = (subject, relation, value) => {
     const s = normSubj(subject || fallbackSubject);
     const v = cleanVal(value);
@@ -80,34 +107,34 @@ function extractClauseTriple(clause, fallbackSubject = '') {
     return { subject: s, relation, value: v, ts: new Date().toLocaleTimeString('pl-PL', { hour12: false }) };
   };
 
-  // 1. Leadership: "Liderem projektu Feniks jest Marek"
-  let m = raw.match(/^(?:liderem|szefem|twórcą|tworca|autorem|właścicielem|wlascicielem|opiekunem)\s+(.{2,44}?)\s+(?:jest|został|zostal|to)\s+(.{2,44})$/i);
+  // 1. Leadership (masculine + feminine): "Liderem projektu Feniks jest Marek" / "Szefową projektu Mewa jest Kinga"
+  let m = raw.match(new RegExp(`^${LEADER_ROLE_NOM}\\s+(.{2,44}?)\\s+(?:jest|został|zostal|została|zostala|to)\\s+(.{2,44})$`, 'i'));
   if (m) return make(m[1], 'lider', m[2]);
 
-  // 2. Company / affiliation: "Marek pracuje w firmie Nova" / "Marek należy do firmy Nova"
-  m = raw.match(/^(.{2,44}?)\s+(?:pracuje\s+w\s+firmie|działa\s+w\s+firmie|dziala\s+w\s+firmie|jest\s+z\s+firmy|należy\s+do\s+firmy|nalezy\s+do\s+firmy|zatrudniony\s+jest\s+w\s+firmie)\s+(.{2,40})$/i);
+  // 2. Company / affiliation
+  m = raw.match(/^(.{2,44}?)\s+(?:pracuje\s+w\s+firmie|działa\s+w\s+firmie|dziala\s+w\s+firmie|jest\s+z\s+firmy|należy\s+do\s+firmy|nalezy\s+do\s+firmy|zatrudnion[ya]\s+jest\s+w\s+firmie)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'firma', normSubj(`firma ${m[2]}`));
 
-  // 3. HQ / City: "Siedziba firmy Nova jest w Gdańsku" / "Marek mieszka w Krakowie"
+  // 3. HQ / City
   m = raw.match(/^(?:siedziba|biuro|centrala)\s+(.{2,44}?)\s+(?:jest\s+w|znajduje\s+się\s+w|znajduje\s+sie\s+w|mieści\s+się\s+w|miesci\s+sie\s+w|leży\s+w|lezy\s+w|to)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'miasto', m[2]);
   m = raw.match(/^(.{2,44}?)\s+(?:mieszka\s+w|pracuje\s+w|znajduje\s+się\s+w|znajduje\s+sie\s+w|mieści\s+się\s+w|miesci\s+sie\s+w|ma\s+siedzibę\s+w|ma\s+siedzibe\s+w|pochodzi\s+z)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'miasto', m[2]);
 
-  // 4. Technology: "Projekt Feniks używa Rust" / "Aplikacja X jest napisana w Pythonie"
+  // 4. Technology
   m = raw.match(/^(.{2,44}?)\s+(?:używa|uzywa|korzysta\s+z|działa\s+na|dziala\s+na|napisan[yae]\s+(?:jest\s+)?w)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'technologia', m[2]);
 
-  // 5. Budget: "Budżet projektu Feniks to 500 tys."
-  m = raw.match(/^budżet\s+(.{2,44}?)\s+(?:to|wynosi|jest)\s+(.{2,40})$/i) || raw.match(/^budzet\s+(.{2,44}?)\s+(?:to|wynosi|jest)\s+(.{2,40})$/i);
+  // 5. Budget
+  m = raw.match(/^bud[żz]et\s+(.{2,44}?)\s+(?:to|wynosi|jest)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'budzet', m[2]);
 
-  // 6. Schedule / date: "Projekt Feniks startuje w maju"
-  m = raw.match(/^(.{2,44}?)\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie|kończy\s+się|konczy\s+sie|ma\s+termin)\s+(?:w|we|na|o|dnia)?\s*(.{2,40})$/i);
+  // 6. Schedule / date (fixes "rusza we wtorek" -> "wtorek", NOT "e wtorek"!)
+  m = raw.match(/^(.{2,44}?)\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie|kończy\s+się|konczy\s+sie|ma\s+termin)\s+(?:(?:we|w|na|o|dnia)\s+)?(.{2,40})$/i);
   if (m) return make(m[1], 'termin', m[2]);
 
   // 7. Likes / interests
-  m = raw.match(/^(.{2,44}?)\s+(?:lubi|uwielbia|kocha|interesuje\s+się|interesuje\s+sie|pasjonuje\s+się|pasjonuje\s+się|pasjonuje\s+sie)\s+(.{2,40})$/i);
+  m = raw.match(/^(.{2,44}?)\s+(?:lubi|uwielbia|kocha|interesuje\s+się|interesuje\s+sie|pasjonuje\s+się|pasjonuje\s+sie)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'lubi', m[2]);
 
   // 8. Role
@@ -118,19 +145,21 @@ function extractClauseTriple(clause, fallbackSubject = '') {
   m = raw.match(/^(.{2,44}?)\s+(?:należy\s+do|nalezy\s+do|jest\s+częścią|jest\s+czescia)\s+(.{2,40})$/i);
   if (m) return make(m[1], 'nalezy_do', m[2]);
 
-  // 10. General definition "X to Y" / "X jest Y"
-  m = raw.match(/^(.{2,44}?)\s+(?:to|jest|—|-|:)\s+(.{2,100})$/i);
-  if (m && !['to', 'ona', 'on', 'ono'].includes(foldPl(m[1]))) {
-    return make(m[1], 'opis', m[2]);
+  // 10. Generic definition "X to Y" / "X jest Y" ONLY when card learning was accepted!
+  if (opts?.allowGenericOpis) {
+    m = raw.match(/^(.{2,44}?)\s+(?:to|jest|—|-|:)\s+(.{2,100})$/i);
+    if (m && !['to', 'ona', 'on', 'ono'].includes(foldPl(m[1]))) {
+      return make(m[1], 'opis', m[2]);
+    }
   }
   return null;
 }
 
-export function extractTriplesFromText(rawText, fallbackSubject = '') {
+export function extractTriplesFromText(rawText, fallbackSubject = '', opts = null) {
   const triples = [];
   let prevSubj = fallbackSubject;
   for (const cl of splitClauses(rawText)) {
-    const t = extractClauseTriple(cl, prevSubj);
+    const t = extractClauseTriple(cl, prevSubj, opts);
     if (t) {
       triples.push(t);
       prevSubj = t.subject;
@@ -140,7 +169,7 @@ export function extractTriplesFromText(rawText, fallbackSubject = '') {
 }
 
 export function upsertTriples(graph, newTriples) {
-  const g = graph ? { triples: graph.triples.slice(), conflicts: graph.conflicts.slice() } : createEmptyGraph();
+  const g = graph ? { triples: (graph.triples || []).slice(), conflicts: (graph.conflicts || []).slice() } : createEmptyGraph();
   const added = [];
   const conflicts = [];
   for (const t of newTriples || []) {
@@ -169,10 +198,20 @@ export function upsertTriples(graph, newTriples) {
 }
 
 function findTriplesFor(graph, subjectQuery, relation = null) {
-  return (graph?.triples || []).filter((t) => {
-    const match = subjectMatches(t.subject, subjectQuery);
-    return match && (!relation || t.relation === relation);
+  const all = (graph?.triples || []).filter((t) => !relation || t.relation === relation);
+  const exact = all.filter((t) => subjectMatches(t.subject, subjectQuery));
+  if (exact.length) return exact;
+
+  // Unique-partial fallback for queries like "Kowalska" -> "Tatiana Kowalska",
+  // rejected if ambiguous (e.g. "Nowak" matching both "Anna Nowak" and "Jan Nowak"!).
+  const qStems = coreStems(subjectQuery);
+  if (!qStems.length) return [];
+  const partials = all.filter((t) => {
+    const ts = coreStems(t.subject);
+    return qStems.every((qs) => ts.includes(qs));
   });
+  const uniqueSubjs = new Set(partials.map((t) => subjKey(t.subject)));
+  return uniqueSubjs.size === 1 ? partials : [];
 }
 
 function followChain(graph, startSubject, relChain) {
@@ -201,30 +240,20 @@ export function answerMultiHop(query, graph, activeTopics = []) {
   const raw = String(query ?? '').trim();
   const f = foldPl(raw);
 
-  // 3-hop: "Gdzie ma siedzibę firma lidera projektu Feniks?"
-  let m = raw.match(/(?:gdzie\s+(?:ma\s+siedzibę|ma\s+siedzibe|jest|znajduje\s+się|znajduje\s+sie|mieści\s+się|miesci\s+sie))\s+firma\s+(?:lidera|szefa|twórcy|tworcy|autora|opiekuna)\s+(.+?)[?!.]*$/i);
+  // 3-hop: "Gdzie ma siedzibę firma lidera/liderki/szefowej projektu Feniks?"
+  let m = raw.match(new RegExp(`(?:gdzie\\s+(?:ma\\s+siedzibę|ma\\s+siedzibe|jest|znajduje\\s+się|znajduje\\s+sie|mieści\\s+się|miesci\\s+sie))\\s+firma\\s+${LEADER_ROLE_GEN}\\s+(.+?)[?!.]*$`, 'i'));
   if (m) {
     const ch = followChain(graph, m[1], ['lider', 'firma', 'miasto']);
     if (ch.complete) {
-      return {
-        answer: `**${ch.answer}** — połączyłem 3 fakty: ${formatChainPath(ch.steps)}.`,
-        path: formatChainPath(ch.steps),
-        hops: 3,
-        subject: ch.steps[0].subject,
-      };
+      return { answer: `**${ch.answer}** — połączyłem 3 fakty: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 3, subject: ch.steps[0].subject };
     }
     if (ch.steps.length) {
-      return {
-        answer: `Mam część ścieżki (${formatChainPath(ch.steps, ch.missingRel)}), ale brakuje jeszcze relacji **${ch.missingRel}** dla **${ch.missingSubj}**. Dopisz ją, a połączę wszystkie 3 kroki!`,
-        path: formatChainPath(ch.steps, ch.missingRel),
-        hops: ch.steps.length,
-        subject: ch.missingSubj,
-      };
+      return { answer: `Mam część ścieżki (${formatChainPath(ch.steps, ch.missingRel)}), ale brakuje jeszcze relacji **${ch.missingRel}** dla **${ch.missingSubj}**. Dopisz ją, a połączę wszystkie 3 kroki!`, path: formatChainPath(ch.steps, ch.missingRel), hops: ch.steps.length, subject: ch.missingSubj };
     }
   }
 
-  // 2-hop: "W jakiej firmie pracuje lider projektu Feniks?"
-  m = raw.match(/(?:w\s+jakiej\s+firmie\s+(?:pracuje|działa|dziala)|dla\s+jakiej\s+firmy\s+pracuje)\s+(?:lider|szef|twórca|tworca|autor|opiekun)\s+(.+?)[?!.]*$/i);
+  // 2-hop: "W jakiej firmie pracuje lider/liderka/szefowa projektu Feniks?"
+  m = raw.match(new RegExp(`(?:w\\s+jakiej\\s+firmie\\s+(?:pracuje|działa|dziala)|dla\\s+jakiej\\s+firmy\\s+pracuje)\\s+${LEADER_ROLE_ANY}\\s+(.+?)[?!.]*$`, 'i'));
   if (m) {
     const ch = followChain(graph, m[1], ['lider', 'firma']);
     if (ch.complete) {
@@ -232,25 +261,20 @@ export function answerMultiHop(query, graph, activeTopics = []) {
     }
   }
 
-  // 2-hop: "Gdzie mieszka lider projektu Feniks?"
-  m = raw.match(/(?:gdzie\s+(?:mieszka|pracuje|znajduje\s+się|znajduje\s+sie|pochodzi)|z\s+jakiego\s+miasta\s+jest)\s+(?:lider|szef|twórca|tworca|autor|właściciel|wlasciciel|opiekun)\s+(.+?)[?!.]*$/i);
+  // 2-hop: "Gdzie mieszka lider/liderka/szefowa projektu Feniks?"
+  m = raw.match(new RegExp(`(?:gdzie\\s+(?:mieszka|pracuje|znajduje\\s+się|znajduje\\s+sie|pochodzi)|z\\s+jakiego\\s+miasta\\s+jest)\\s+${LEADER_ROLE_ANY}\\s+(.+?)[?!.]*$`, 'i'));
   if (m) {
     const ch = followChain(graph, m[1], ['lider', 'miasto']);
     if (ch.complete) {
       return { answer: `**${ch.answer}** — połączyłem 2 fakty: ${formatChainPath(ch.steps)}.`, path: formatChainPath(ch.steps), hops: 2, subject: ch.steps[0].subject };
     }
     if (ch.steps.length === 1) {
-      return {
-        answer: `Wiem, że liderem **${ch.steps[0].subject}** jest **${ch.steps[0].value}**, ale nie znam jeszcze miasta dla **${ch.steps[0].value}**. Napisz np. *„${ch.steps[0].value} mieszka w …”*, a połączę kropki!`,
-        path: formatChainPath(ch.steps, 'miasto'),
-        hops: 1,
-        subject: ch.steps[0].value,
-      };
+      return { answer: `Wiem, że liderem **${ch.steps[0].subject}** jest **${ch.steps[0].value}**, ale nie znam jeszcze miasta dla **${ch.steps[0].value}**. Napisz np. *„${ch.steps[0].value} mieszka w …”*, a połączę kropki!`, path: formatChainPath(ch.steps, 'miasto'), hops: 1, subject: ch.steps[0].value };
     }
   }
 
-  // 2-hop: "Co lubi lider projektu Feniks?"
-  m = raw.match(/(?:co\s+lubi|czym\s+interesuje\s+się|czym\s+interesuje\s+sie)\s+(?:lider|szef|twórca|tworca|autor|opiekun)\s+(.+?)[?!.]*$/i);
+  // 2-hop: "Co lubi lider/szefowa projektu Feniks?"
+  m = raw.match(new RegExp(`(?:co\\s+lubi|czym\\s+interesuje\\s+się|czym\\s+interesuje\\s+sie)\\s+${LEADER_ROLE_ANY}\\s+(.+?)[?!.]*$`, 'i'));
   if (m) {
     const ch = followChain(graph, m[1], ['lider', 'lubi']);
     if (ch.complete) {
@@ -275,26 +299,24 @@ export function answerMultiHop(query, graph, activeTopics = []) {
     }
   }
 
-  // Direct 1-hop queries
-  m = raw.match(/(?:kto\s+jest\s+(?:liderem|szefem|twórcą|tworca|autorem|opiekunem))\s+(.+?)[?!.]*$/i);
-  if (m) {
-    const h = findTriplesFor(graph, m[1], 'lider')[0];
-    if (h) return { answer: `Liderem **${h.subject}** jest **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
-  }
-  m = raw.match(/(?:gdzie\s+(?:mieszka|pracuje|znajduje\s+się|znajduje\s+sie|ma\s+siedzibę|ma\s+siedzibe))\s+(.+?)[?!.]*$/i);
-  if (m) {
-    const h = findTriplesFor(graph, m[1], 'miasto')[0];
-    if (h) return { answer: `**${h.subject}** → **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
-  }
-  m = raw.match(/(?:kiedy\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie))\s+(.+?)[?!.]*$/i);
-  if (m) {
-    const h = findTriplesFor(graph, m[1], 'termin')[0];
-    if (h) return { answer: `**${h.subject}** — termin: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
-  }
-  m = raw.match(/(?:z\s+jakiej\s+technologii\s+korzysta|jakiej\s+technologii\s+używa|jakiej\s+technologii\s+uzywa|w\s+czym\s+jest\s+napisan[ya])\s+(.+?)[?!.]*$/i);
-  if (m) {
-    const h = findTriplesFor(graph, m[1], 'technologia')[0];
-    if (h) return { answer: `**${h.subject}** używa: **${h.value}**.`, path: formatChainPath([h]), hops: 1, subject: h.subject };
+  // Direct 1-hop queries (all relations!)
+  const directRules = [
+    { rel: 'lider', rx: new RegExp(`(?:kto\\s+jest\\s+${LEADER_ROLE_NOM})\\s+(.+?)[?!.]*$`, 'i'), fmt: (h) => `Liderem **${h.subject}** jest **${h.value}**.` },
+    { rel: 'miasto', rx: /(?:gdzie\s+(?:mieszka|pracuje|znajduje\s+się|znajduje\s+sie|ma\s+siedzibę|ma\s+siedzibe)|w\s+jakim\s+mieście\s+(?:mieszka|pracuje|ma\s+siedzibę|jest|leży)|w\s+jakim\s+miescie\s+(?:mieszka|pracuje|ma\s+siedzibe|jest|lezy))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** → **${h.value}**.` },
+    { rel: 'termin', rx: /(?:kiedy\s+(?:startuje|rusza|odbywa\s+się|odbywa\s+sie|zaczyna\s+się|zaczyna\s+sie))\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** — termin: **${h.value}**.` },
+    { rel: 'technologia', rx: /(?:z\s+jakiej\s+technologii\s+korzysta|jakiej\s+technologii\s+używa|jakiej\s+technologii\s+uzywa|w\s+czym\s+jest\s+napisan[ya])\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** używa: **${h.value}**.` },
+    { rel: 'firma', rx: /(?:w\s+jakiej\s+firmie\s+(?:pracuje|działa|dziala)|dla\s+jakiej\s+firmy\s+pracuje)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** pracuje w: **${h.value}**.` },
+    { rel: 'budzet', rx: /(?:jaki\s+jest\s+bud[żz]et|ile\s+wynosi\s+bud[żz]et)\s+(.+?)[?!.]*$/i, fmt: (h) => `Budżet **${h.subject}**: **${h.value}**.` },
+    { rel: 'lubi', rx: /(?:co\s+lubi|czym\s+interesuje\s+się|czym\s+interesuje\s+sie|co\s+uwielbia)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** lubi: **${h.value}**.` },
+    { rel: 'rola', rx: /(?:jako\s+kto\s+pracuje|jaki\s+zaw[óo]d\s+ma|kim\s+z\s+zawodu\s+jest)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** — rola: **${h.value}**.` },
+    { rel: 'nalezy_do', rx: /(?:do\s+czego\s+nale[żz]y|czego\s+cz[ęe][śs]ci[ąa]\s+jest)\s+(.+?)[?!.]*$/i, fmt: (h) => `**${h.subject}** należy do: **${h.value}**.` },
+  ];
+  for (const dr of directRules) {
+    m = raw.match(dr.rx);
+    if (m) {
+      const h = findTriplesFor(graph, m[1], dr.rel)[0];
+      if (h) return { answer: dr.fmt(h), path: formatChainPath([h]), hops: 1, subject: h.subject };
+    }
   }
   return null;
 }

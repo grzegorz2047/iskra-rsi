@@ -390,52 +390,98 @@ def decode_ner_facts(raw_text: str, tokens: List[Dict[str, Any]], logits: np.nda
         # Skip third-party clauses ("moja zona Anna", "moj pies Burek")
         if cset & _THIRD_PARTY_CUES:
             continue
-        # Skip negated self-declarations without replacement ("nie jestem Jan")
+        # Skip negated self-declarations without replacement for ANY profile cue
         is_neg_clause = ("nie" in cw and "tylko" not in cw)
-        if is_neg_clause and ("jestem" in cset or "nazywam" in cset):
+        has_any_profile_cue = (
+            "jestem" in cset or "nazywam" in cset
+            or bool(cset & _ORIGIN_VERBS) or bool(cset & _ROLE_CUES) or bool(cset & _INTEREST_CUES)
+        )
+        if is_neg_clause and has_any_profile_cue:
             continue
 
-        # Softmax per token in clause
+        preds = ["O"] * len(idxs)
         for pos, ti in enumerate(idxs):
             tok = tokens[ti]
             fw = tok["folded"]
-            if len(fw) < 2 or fw in _STOP_WORDS:
-                continue
-            if any(ch.isdigit() for ch in tok["raw"]):
+            if len(fw) < 2 or fw in _STOP_WORDS or any(ch.isdigit() for ch in tok["raw"]):
                 continue
             l_row = logits[ti]
             l_row = l_row - np.max(l_row)
             probs = np.exp(l_row)
             probs = probs / (np.sum(probs) + 1e-12)
             pred = int(np.argmax(probs))
-            conf = float(probs[pred])
-            if pred == 0 or conf < 0.55:
+            if pred == 0 or float(probs[pred]) < 0.55:
                 continue
-            lbl = NER_LABELS[pred]
-            # Contextual gate to eliminate false positives on plain statements
+            preds[pos] = NER_LABELS[pred]
+
+        def _is_cap_tok(t: Dict[str, Any]) -> bool:
+            r = t["raw"]
+            return bool(r and r[0] != r[0].lower() and r[0] == r[0].upper())
+
+        pos = 0
+        while pos < len(idxs):
+            lbl = preds[pos]
+            if lbl == "O":
+                pos += 1
+                continue
+            tok = tokens[idxs[pos]]
+            fw = tok["folded"]
             prev_words = cw[max(0, pos - 3):pos]
             if lbl == "NAME":
-                if not any(w in prev_words for w in ("jestem", "sie", "imie", "mi", "tylko", "zwia", "wolaja")):
+                has_name_cue = (
+                    any(w in prev_words for w in ("jestem", "imie", "mi", "tylko", "zwia", "wolaja"))
+                    or ("sie" in prev_words and "nazywam" in cset)
+                )
+                if not has_name_cue or (any(fw.endswith(sx) for sx in _ADJ_SUFFIXES) and len(fw) >= 6):
+                    pos += 1
                     continue
-                if any(fw.endswith(sx) for sx in _ADJ_SUFFIXES) and len(fw) >= 6:
-                    continue
-                out["name"] = tok["raw"]
+                parts = [tok["raw"]]
+                if pos + 1 < len(idxs):
+                    nxt = tokens[idxs[pos + 1]]
+                    if preds[pos + 1] == "NAME" or (_is_cap_tok(nxt) and nxt["folded"] not in _STOP_WORDS):
+                        parts.append(nxt["raw"])
+                        pos += 1
+                out["name"] = " ".join(parts)
             elif lbl == "ORIGIN":
-                if not any(w in prev_words for w in ("z", "ze", "w", "we")):
+                if not any(w in prev_words for w in ("z", "ze", "w", "we")) or not (cset & _ORIGIN_VERBS):
+                    pos += 1
                     continue
-                if not (cset & _ORIGIN_VERBS):
-                    continue
-                out["origin"] = tok["raw"]
+                parts = [tok["raw"]]
+                if pos + 1 < len(idxs):
+                    nxt = tokens[idxs[pos + 1]]
+                    if _is_cap_tok(nxt) and nxt["folded"] not in _STOP_WORDS and not any(ch.isdigit() for ch in nxt["raw"]):
+                        parts.append(nxt["raw"])
+                        pos += 1
+                out["origin"] = " ".join(parts)
             elif lbl == "ROLE":
-                if not (cset & _ROLE_CUES):
-                    continue
-                if any(fw.endswith(sx) for sx in _ADJ_SUFFIXES) and len(fw) >= 6:
-                    continue
-                out["role"] = tok["raw"]
+                if (cset & _ROLE_CUES) and not (any(fw.endswith(sx) for sx in _ADJ_SUFFIXES) and len(fw) >= 6):
+                    out["role"] = tok["raw"]
             elif lbl == "INTEREST":
                 if not (cset & _INTEREST_CUES):
+                    pos += 1
                     continue
-                out["interest"] = tok["raw"]
+                parts = [tok["raw"]]
+                scan = pos + 1
+                while scan < len(idxs) and len(parts) < 5:
+                    nt = tokens[idxs[scan]]
+                    if nt["folded"] == "i" and scan + 1 < len(idxs):
+                        parts.append(nt["raw"])
+                        scan += 1
+                        while scan < len(idxs) and len(parts) < 6:
+                            it = tokens[idxs[scan]]
+                            if it["folded"] in _STOP_WORDS or any(ch.isdigit() for ch in it["raw"]):
+                                break
+                            parts.append(it["raw"])
+                            scan += 1
+                        break
+                    if preds[scan] == "INTEREST" and nt["folded"] not in _STOP_WORDS:
+                        parts.append(nt["raw"])
+                        scan += 1
+                    else:
+                        break
+                pos = scan - 1
+                out["interest"] = " ".join(parts)
+            pos += 1
 
     return out
 
