@@ -15,7 +15,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=15';
+} from './text_utils.mjs?v=16';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',

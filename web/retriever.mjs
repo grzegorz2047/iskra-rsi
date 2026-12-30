@@ -1,6 +1,6 @@
 // Bit-exact ES port of retriever_model.py (Iskra-Recall: chat_recall.onnx + alias expansion).
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { foldPl, fnv1a32 } from './text_utils.mjs?v=15';
+import { foldPl, fnv1a32 } from './text_utils.mjs?v=16';
 
 export const RET_DIM = 512;
 export const EMB_DIM = 64;

@@ -168,4 +168,63 @@ assert.equal(oAfterUndo2.shouldAutoConsolidate, true);
   }
 }
 
-console.log('test_wiki_and_open_gap PASSED (WikiTool, lemmatizer, open KB_MISS, Jak mam na imie, ALL rev#1688 fixes)');
+// 6. General case-aware homograph disambiguation (proper noun vs inflected common noun, zero word hardcoding!)
+{
+  const dictHomo = new DictionaryTool({
+    baseUrl: './dict',
+    fetchJson: async (url) => {
+      if (url.endsWith('manifest.json')) return { source: 'test', license: 'CC' };
+      if (url.endsWith('l.json')) {
+        return {
+          bucket: 'l',
+          entries: {
+            lasko: { w: 'Lasko', p: 'nazwa wł.', d: ['przykładowe miasto'] },
+            lasek: { w: 'lasek', p: 'rzecz.', d: ['niewielki las'] },
+          },
+          forms: {
+            lasko: 'lasek',
+            lasku: 'lasko',
+          },
+        };
+      }
+      if (url.endsWith('m.json')) {
+        return {
+          bucket: 'm',
+          entries: {
+            mira: { w: 'Mira', p: 'nazwa wł.', d: ['miasto przykładowe'] },
+          },
+          forms: {
+            mirze: 'mira',
+          },
+        };
+      }
+      return { bucket: '_', entries: {}, forms: {} };
+    },
+  });
+
+  // Lowercase homograph colliding with proper noun -> prefers common lemma & suppresses raw proper noun
+  const lowerInfo = await dictHomo.inspectWord('lasko');
+  assert.equal(lowerInfo.lemma, 'lasek');
+  assert.equal(lowerInfo.suppressRawProper, true);
+  assert.equal((await dictHomo.lookup('lasko', 'explicit')).lemma, 'lasek');
+  const lowerWikiCands = await extractWikiCandidates('Co wiesz o lasko?', 'lasko', dictHomo);
+  assert.ok(lowerWikiCands.includes('lasek'), `expected common lemma in ${JSON.stringify(lowerWikiCands)}`);
+  assert.ok(!lowerWikiCands.includes('lasko'), `raw proper homograph must be suppressed: ${JSON.stringify(lowerWikiCands)}`);
+
+  // Capitalized nominative & inflected proper noun -> keeps proper noun
+  const capInfo = await dictHomo.inspectWord('Lasko');
+  assert.equal(capInfo.lemma, 'lasko');
+  assert.equal(capInfo.suppressRawProper, false);
+  assert.equal((await dictHomo.lookup('Lasko', 'explicit')).lemma, 'Lasko');
+  const capWikiCands = await extractWikiCandidates('Co wiesz o Lasku?', 'Lasku', dictHomo);
+  assert.ok(capWikiCands.includes('lasko'), `expected proper lemma in ${JSON.stringify(capWikiCands)}`);
+
+  // Lowercase proper noun WITHOUT competing common lemma -> still resolves proper noun
+  const noCommonInfo = await dictHomo.inspectWord('mira');
+  assert.equal(noCommonInfo.lemma, 'mira');
+  assert.equal(noCommonInfo.suppressRawProper, false);
+  const noCommonCands = await extractWikiCandidates('Co wiesz o mirze?', 'mirze', dictHomo);
+  assert.ok(noCommonCands.includes('mira'), `expected proper noun without common competitor: ${JSON.stringify(noCommonCands)}`);
+}
+
+console.log('test_wiki_and_open_gap PASSED (WikiTool, lemmatizer, homographs, open KB_MISS, Jak mam na imie, ALL rev#1688 fixes)');

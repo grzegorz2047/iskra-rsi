@@ -2,30 +2,30 @@
 // Działa na GitHub Pages (100% serverless WASM + localStorage) ORAZ lokalnie z server.py.
 // ZERO przycisków "Popraw / Naucz"!
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=15';
+import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=16';
 import { PRAG_DIM, extractPragmaticsFeatures } from './pragmatics_features.mjs';
-import { IskraRecall } from './retriever.mjs?v=15';
-import { IskraNer } from './ner.mjs?v=15';
+import { IskraRecall } from './retriever.mjs?v=16';
+import { IskraNer } from './ner.mjs?v=16';
 import { IskraVoice, composeReply } from './nlg.mjs';
-import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=15';
+import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=16';
 import {
   extractTriplesFromText, extractTripleRemovals, upsertTriples, removeTriples, answerMultiHop,
   resolveCoreferenceAndAppend, detectCardConflict, renderGraphSvg,
   applyShortCorrectionToGraph, subjectMatches,
-} from './knowledge_graph.mjs?v=15';
-import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=15';
-import { extractRetrieverFeatures } from './retriever.mjs?v=15';
-import { detectInjection, foldPl } from './text_utils.mjs?v=15';
-import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=15';
+} from './knowledge_graph.mjs?v=16';
+import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=16';
+import { extractRetrieverFeatures } from './retriever.mjs?v=16';
+import { detectInjection, foldPl } from './text_utils.mjs?v=16';
+import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=16';
 import {
   DictionaryTool, WikiTool, TOOL_REGISTRY, detectExplicitDictionaryToolCall,
   detectExplicitWikiToolCall, extractWikiCandidates,
   shouldAutoLookupOnGap, formatDictionaryReply, formatWikiReply,
-} from './tools_runtime.mjs?v=15';
+} from './tools_runtime.mjs?v=16';
 import {
   IskraMathNet, evaluateMathExpr, detectMathToolCall,
   extractMathFormula, matchLearnedFormulaQuery, formatPlNumber,
-} from './math_runtime.mjs?v=15';
+} from './math_runtime.mjs?v=16';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
@@ -1308,6 +1308,24 @@ async function handleSend(rawText) {
             return;
           }
         }
+        // General dictionary fallback for conceptual "Co wiesz o <lowercase-word>?" / "Opowiedz o <lowercase-word>?"
+        const subjTrim = subj.trim();
+        if (
+          /^(?:co\s+wiesz\s+o|opowiedz\s+(?:mi\s+)?o)\b/.test(foldPl(text))
+          && subjTrim.length >= 3
+          && !/\s/.test(subjTrim)
+          && /^[a-ząćęłńóśźż]/.test(subjTrim)
+          && !/\d/.test(subjTrim)
+        ) {
+          const tres = await dictTool.lookup(subjTrim, 'auto_gap_fallback');
+          toolUseTrace = tres;
+          if (tres.found && tres.pos !== 'nazwa wł.') {
+            const dt = performance.now() - t0;
+            await presentDictLookup(tres, dt, text, prevStateSnap);
+            renderThoughtDebug(pragRes, recallRes, nerRes, { opening: 'NONE' }, dt, { tool_use: tres });
+            return;
+          }
+        }
       } else {
         if (shouldAutoLookupOnGap(subj, text)) {
           const tres = await dictTool.lookup(subj, 'auto_gap_fallback');
@@ -1326,6 +1344,24 @@ async function handleSend(rawText) {
             const dt = performance.now() - t0;
             await presentWikiLookup(wres, dt, text, prevStateSnap);
             renderThoughtDebug(pragRes, recallRes, nerRes, { opening: 'NONE' }, dt, { tool_use: wres });
+            return;
+          }
+        }
+        // General dictionary fallback for conceptual "Co wiesz o <lowercase-word>?" / "Opowiedz o <lowercase-word>?"
+        const subjTrim = subj.trim();
+        if (
+          /^(?:co\s+wiesz\s+o|opowiedz\s+(?:mi\s+)?o)\b/.test(foldPl(text))
+          && subjTrim.length >= 3
+          && !/\s/.test(subjTrim)
+          && /^[a-ząćęłńóśźż]/.test(subjTrim)
+          && !/\d/.test(subjTrim)
+        ) {
+          const tres = await dictTool.lookup(subjTrim, 'auto_gap_fallback');
+          toolUseTrace = tres;
+          if (tres.found && tres.pos !== 'nazwa wł.') {
+            const dt = performance.now() - t0;
+            await presentDictLookup(tres, dt, text, prevStateSnap);
+            renderThoughtDebug(pragRes, recallRes, nerRes, { opening: 'NONE' }, dt, { tool_use: tres });
             return;
           }
         }

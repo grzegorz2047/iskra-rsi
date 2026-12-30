@@ -2,7 +2,7 @@
 // offline Polish Wikipedia intros (`./wiki/*.json` with dictionary lemmatization bridge),
 // calculator registry entry & 2-step working-memory -> long-term consolidation (Undo-synced).
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=15';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=16';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {
@@ -117,6 +117,10 @@ function bucketFor(folded) {
   return (folded && folded[0] >= 'a' && folded[0] <= 'z') ? folded[0] : '_';
 }
 
+function isProperEntry(entry) {
+  return Boolean(entry && (entry.p === 'nazwa wł.' || /^[A-ZĄĆĘŁŃÓŚŹŻ]/.test(String(entry.w || ''))));
+}
+
 function nowMs() {
   return (typeof performance !== 'undefined' && typeof performance.now === 'function')
     ? performance.now()
@@ -167,20 +171,59 @@ export class DictionaryTool {
     };
   }
 
-  async lemmatizeWord(rawWord) {
+  async inspectWord(rawWord) {
     const qClean = cleanDictQuery(rawWord);
-    if (!qClean || detectInjection(qClean)) return '';
     const qFold = foldPl(qClean);
-    if (!qFold || qFold.includes(' ')) return qFold;
+    const isLowerInput = /^[a-ząćęłńóśźż]/.test(qClean);
+    if (!qClean || detectInjection(qClean) || !qFold || qFold.includes(' ')) {
+      return {
+        folded: qFold,
+        isLowerInput,
+        hasEntry: false,
+        entryIsProper: false,
+        formTarget: '',
+        lemmaIsCommon: false,
+        lemma: qFold,
+        suppressRawProper: false,
+      };
+    }
     const bucket = bucketFor(qFold);
     const shard = await this.loadShard(bucket);
-    if (Object.prototype.hasOwnProperty.call(shard.entries, qFold)) {
-      return foldPl(shard.entries[qFold].w || qFold);
+    const entry = Object.prototype.hasOwnProperty.call(shard.entries, qFold) ? shard.entries[qFold] : null;
+    const formTargetRaw = Object.prototype.hasOwnProperty.call(shard.forms, qFold) ? String(shard.forms[qFold] || '') : '';
+    const formTarget = foldPl(formTargetRaw);
+    const entryIsProper = isProperEntry(entry);
+    let lemmaIsCommon = false;
+    if (formTarget) {
+      const tBucket = bucketFor(formTarget);
+      const tShard = tBucket === bucket ? shard : await this.loadShard(tBucket);
+      const lemmaEntry = Object.prototype.hasOwnProperty.call(tShard.entries, formTarget) ? tShard.entries[formTarget] : null;
+      lemmaIsCommon = Boolean(lemmaEntry && !isProperEntry(lemmaEntry));
     }
-    if (Object.prototype.hasOwnProperty.call(shard.forms, qFold)) {
-      return foldPl(String(shard.forms[qFold] || qFold));
+    const suppressRawProper = Boolean(isLowerInput && entryIsProper && formTarget && lemmaIsCommon);
+    let lemma = qFold;
+    if (isLowerInput && formTarget && (!entry || (entryIsProper && lemmaIsCommon))) {
+      lemma = formTarget;
+    } else if (entry) {
+      lemma = foldPl(entry.w || qFold);
+    } else if (formTarget) {
+      lemma = formTarget;
     }
-    return qFold;
+    return {
+      folded: qFold,
+      isLowerInput,
+      hasEntry: Boolean(entry),
+      entryIsProper,
+      formTarget,
+      lemmaIsCommon,
+      lemma,
+      suppressRawProper,
+    };
+  }
+
+  async lemmatizeWord(rawWord) {
+    const info = await this.inspectWord(rawWord);
+    return info.lemma;
   }
 
   markPinned(lemma) {
@@ -263,6 +306,7 @@ export class DictionaryTool {
     }
 
     const qFold = foldPl(qClean);
+    const isLowerInput = /^[a-ząćęłńóśźż]/.test(qClean);
     const bucket = bucketFor(qFold);
     const shard = await this.loadShard(bucket);
 
@@ -281,6 +325,21 @@ export class DictionaryTool {
       shard: `${usedBucket}.json`,
       elapsed_ms: Number((nowMs() - t0).toFixed(2)),
     });
+
+    // Pass 0: Lowercase input colliding with a proper noun prefers inflected common-word lemma
+    if (
+      isLowerInput
+      && Object.prototype.hasOwnProperty.call(shard.entries, qFold)
+      && isProperEntry(shard.entries[qFold])
+      && Object.prototype.hasOwnProperty.call(shard.forms, qFold)
+    ) {
+      const targetFold = String(shard.forms[qFold] || '');
+      const tBucket = bucketFor(targetFold);
+      const tShard = tBucket === bucket ? shard : await this.loadShard(tBucket);
+      if (Object.prototype.hasOwnProperty.call(tShard.entries, targetFold) && !isProperEntry(tShard.entries[targetFold])) {
+        return buildHit(tShard.entries[targetFold], 'inflected', tBucket);
+      }
+    }
 
     // Pass 1: Exact lemma match
     if (Object.prototype.hasOwnProperty.call(shard.entries, qFold)) {
@@ -408,27 +467,56 @@ export async function extractWikiCandidates(rawText, subject = '', dictTool = nu
     cands.push(fx);
   };
 
-  if (subjFold && subjFold.split(/\s+/).length <= 3) add(subjFold);
-
-  const rawToks = foldPl(rawText).split(/\s+/).filter((t) => t.length >= 3 && !WIKI_STOPWORDS.has(t) && !NON_DICT_PREFIXES.has(t));
-  // 2-word phrases first (e.g. "uklad sloneczny", "pilka nozna", "kopalnia soli")
-  for (let i = 0; i + 1 < rawToks.length; i++) {
-    add(`${rawToks[i]} ${rawToks[i + 1]}`);
-  }
-  // Reverse order often puts the key object noun at the end ("Na ile można podzielić pizze?")
-  for (let i = rawToks.length - 1; i >= 0; i--) {
-    const tok = rawToks[i];
-    if (dictTool && typeof dictTool.lemmatizeWord === 'function') {
+  const subjWords = subjClean.match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [];
+  const analyzeTok = async (rawTok) => {
+    const tokFold = foldPl(rawTok);
+    if (!dictTool) return { lemma: tokFold, suppressRawProper: false };
+    if (typeof dictTool.inspectWord === 'function') {
       try {
-        const lemma = await dictTool.lemmatizeWord(tok);
-        if (lemma) add(lemma);
+        const info = await dictTool.inspectWord(rawTok);
+        if (info && typeof info === 'object') {
+          return { lemma: info.lemma || tokFold, suppressRawProper: Boolean(info.suppressRawProper) };
+        }
+      } catch (_) {}
+    } else if (typeof dictTool.lemmatizeWord === 'function') {
+      try {
+        const lemma = await dictTool.lemmatizeWord(rawTok);
+        if (lemma) return { lemma, suppressRawProper: false };
       } catch (_) {}
     }
-    add(tok);
-    // Lightweight fallback stem for common Polish plural/accusative endings
-    if (tok.length >= 5 && /[eiauy]$/.test(tok)) {
-      add(`${tok.slice(0, -1)}a`);
-      add(tok.slice(0, -1));
+    return { lemma: tokFold, suppressRawProper: false };
+  };
+
+  if (subjWords.length >= 2 && subjWords.length <= 3) {
+    add(subjFold);
+  } else if (subjWords.length === 1) {
+    const { lemma, suppressRawProper } = await analyzeTok(subjWords[0]);
+    if (lemma) add(lemma);
+    if (!suppressRawProper) add(subjFold);
+  }
+
+  const rawWords = (String(rawText ?? '').match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [])
+    .filter((w) => {
+      const fw = foldPl(w);
+      return fw.length >= 3 && !WIKI_STOPWORDS.has(fw) && !NON_DICT_PREFIXES.has(fw);
+    });
+  // 2-word phrases first (e.g. "uklad sloneczny", "pilka nozna", "kopalnia soli")
+  for (let i = 0; i + 1 < rawWords.length; i++) {
+    add(`${foldPl(rawWords[i])} ${foldPl(rawWords[i + 1])}`);
+  }
+  // Reverse order often puts the key object noun at the end ("Na ile można podzielić pizze?")
+  for (let i = rawWords.length - 1; i >= 0; i--) {
+    const rawTok = rawWords[i];
+    const tok = foldPl(rawTok);
+    const { lemma, suppressRawProper } = await analyzeTok(rawTok);
+    if (lemma) add(lemma);
+    if (!suppressRawProper) {
+      add(tok);
+      // Lightweight fallback stem for common Polish plural/accusative endings
+      if (tok.length >= 5 && /[eiauy]$/.test(tok)) {
+        add(`${tok.slice(0, -1)}a`);
+        add(tok.slice(0, -1));
+      }
     }
   }
   return cands.slice(0, 12);

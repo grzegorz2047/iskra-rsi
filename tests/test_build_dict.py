@@ -45,6 +45,69 @@ def main() -> None:
             "senses": [{"glosses": ["gad lądowy lub wodny o ciele chronionym pancerzem"]}],
             "forms": [{"form": "żółwia", "tags": ["genitive", "singular"]}],
         },
+        # Homograph test: proper noun seen BEFORE common noun + >12 forms with syncretic duplicates
+        {
+            "word": "Borek",
+            "lang_code": "pl",
+            "pos": "name",
+            "senses": [{"glosses": ["nazwa własna miejscowości lub osady"]}],
+            "forms": [{"form": "Borka", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "borek",
+            "lang_code": "pl",
+            "pos": "noun",
+            "senses": [{"glosses": ["niewielki las iglasty"]}],
+            "forms": [
+                {"form": "borek", "tags": ["nominative", "singular"]},
+                {"form": "borek", "tags": ["accusative", "singular"]},
+                {"form": "borek", "tags": ["vocative", "singular"]},
+                {"form": "borka", "tags": ["genitive", "singular"]},
+                {"form": "borka", "tags": ["genitive", "singular"]},
+                {"form": "borkowi", "tags": ["dative", "singular"]},
+                {"form": "borkiem", "tags": ["instrumental", "singular"]},
+                {"form": "borku", "tags": ["locative", "singular"]},
+                {"form": "borki", "tags": ["nominative", "plural"]},
+                {"form": "borki", "tags": ["accusative", "plural"]},
+                {"form": "borki", "tags": ["vocative", "plural"]},
+                {"form": "borków", "tags": ["genitive", "plural"]},
+                {"form": "borkom", "tags": ["dative", "plural"]},
+                {"form": "borkami", "tags": ["instrumental", "plural"]},
+                {"form": "borkach", "tags": ["locative", "plural"]},
+                {"form": "borkowe", "tags": ["adj"]},
+                {"form": "boreczek", "tags": ["dim"]},
+                {"form": "boreczku", "tags": ["locative"]},
+                {"form": "boreczkiem", "tags": ["instrumental"]},
+                {"form": "boreczki", "tags": ["plural"]},
+                {"form": "boreczkow", "tags": ["genitive", "plural"]},
+            ],
+        },
+        # Inflected form colliding with proper noun lemma (proper seen first!)
+        {
+            "word": "Lasko",
+            "lang_code": "pl",
+            "pos": "name",
+            "senses": [{"glosses": ["przykładowa nazwa własna miejscowości"]}],
+            "forms": [{"form": "Laska", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "lasek",
+            "lang_code": "pl",
+            "pos": "noun",
+            "senses": [{"glosses": ["mały las, zagajnik"]}],
+            "forms": [
+                {"form": "lasek", "tags": ["nominative"]},
+                {"form": "lasku", "tags": ["genitive"]},
+                {"form": "laskowi", "tags": ["dative"]},
+                {"form": "laskiem", "tags": ["instrumental"]},
+                {"form": "laskow", "tags": ["genitive", "plural"]},
+                {"form": "laskom", "tags": ["dative", "plural"]},
+                {"form": "laskami", "tags": ["instrumental", "plural"]},
+                {"form": "laskach", "tags": ["locative", "plural"]},
+                {"form": "laskowy", "tags": ["adj"]},
+                {"form": "lasko", "tags": ["vocative", "singular"]},
+            ],
+        },
     ]
 
     with tempfile.TemporaryDirectory(prefix="iskra_dict_test_") as td:
@@ -89,7 +152,20 @@ def main() -> None:
         assert "zolw" in z_shard["entries"]
         assert z_shard["forms"].get("zolwia") == "zolw"
 
-        print("test_build_dict PASSED (lang filter, gloss skip, forms, 27 shards + manifest)")
+        # Homograph checks: common noun replaces proper in entries, forms map survives proper collision,
+        # and deduplication keeps forms beyond position 12 (up to 20 unique non-self forms).
+        b_shard = json.loads((out_dir / "b.json").read_text(encoding="utf-8"))
+        assert b_shard["entries"]["borek"]["w"] == "borek"
+        assert b_shard["entries"]["borek"]["p"] == "rzecz."
+        assert "niewielki las" in b_shard["entries"]["borek"]["d"][0]
+        assert b_shard["forms"].get("boreczkow") == "borek"
+        assert b_shard["forms"].get("borku") == "borek"
+
+        l_shard = json.loads((out_dir / "l.json").read_text(encoding="utf-8"))
+        assert l_shard["entries"]["lasko"]["p"] == "nazwa wł."
+        assert l_shard["forms"].get("lasko") == "lasek"
+
+        print("test_build_dict PASSED (lang filter, gloss skip, forms, homographs, 27 shards + manifest)")
 
 
 if __name__ == "__main__":

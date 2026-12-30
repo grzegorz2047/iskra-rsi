@@ -266,6 +266,10 @@ def _empty_shards() -> Dict[str, Dict[str, Any]]:
     return {b: {"bucket": b, "entries": {}, "forms": {}} for b in _all_buckets()}
 
 
+def _is_proper(word: str, pos_pl: str) -> bool:
+    return pos_pl == "nazwa wł." or (bool(word) and word[0].isupper())
+
+
 def _add_entry(
     shards: Dict[str, Dict[str, Any]],
     word: str,
@@ -300,12 +304,18 @@ def _add_entry(
     b = _bucket_for(kf)
     entries = shards[b]["entries"]
     added_lemma = 0
+    new_is_proper = _is_proper(w, pos_pl)
     if kf not in entries:
         entries[kf] = {"w": w, "p": pos_pl or "", "d": clean_defs}
         added_lemma = 1
     elif not prefer_existing:
         cur = entries[kf]
-        if len(cur["d"]) < 2:
+        cur_is_proper = _is_proper(cur.get("w", ""), cur.get("p", ""))
+        if cur_is_proper and not new_is_proper:
+            entries[kf] = {"w": w, "p": pos_pl or "", "d": clean_defs}
+        elif not cur_is_proper and new_is_proper:
+            pass
+        elif len(cur["d"]) < 2:
             cur_seen = {fold_pl(x) for x in cur["d"]}
             for cd in clean_defs:
                 if fold_pl(cd) not in cur_seen and len(cur["d"]) < 2:
@@ -322,9 +332,15 @@ def _add_entry(
             continue
         fb = _bucket_for(ff)
         fmap = shards[fb]["forms"]
-        if ff not in fmap and ff not in shards[fb]["entries"]:
+        if ff not in fmap:
             fmap[ff] = kf
             added_forms += 1
+        elif not new_is_proper:
+            prev_target = fmap[ff]
+            pt_bucket = _bucket_for(prev_target)
+            prev_entry = shards[pt_bucket]["entries"].get(prev_target)
+            if prev_entry and _is_proper(prev_entry.get("w", ""), prev_entry.get("p", "")):
+                fmap[ff] = kf
     return added_lemma, added_forms
 
 
@@ -370,6 +386,8 @@ def _iter_jsonl_stream(stream, max_forms_per_lemma: int) -> Tuple[Dict[str, Dict
                 break
         cand_forms: List[str] = []
         if max_forms_per_lemma > 0:
+            word_fold = fold_pl(word)
+            seen_forms = set()
             for fm in (obj.get("forms") or []):
                 if not isinstance(fm, dict):
                     continue
@@ -378,7 +396,12 @@ def _iter_jsonl_stream(stream, max_forms_per_lemma: int) -> Tuple[Dict[str, Dict
                     continue
                 fv = fm.get("form")
                 if isinstance(fv, str) and " " not in fv.strip():
-                    cand_forms.append(fv.strip())
+                    fvs = fv.strip()
+                    fvf = fold_pl(fvs)
+                    if not fvf or fvf == word_fold or fvf in seen_forms:
+                        continue
+                    seen_forms.add(fvf)
+                    cand_forms.append(fvs)
                 if len(cand_forms) >= max_forms_per_lemma:
                     break
         dl, df = _add_entry(shards, word, pos_pl, defs, cand_forms, prefer_existing=False)
@@ -440,7 +463,7 @@ def main() -> None:
     ap.add_argument("--out", required=True, help="Output directory for manifest.json and *.json shards")
     ap.add_argument("--input-jsonl", default=None, help="Optional local .jsonl or .jsonl.gz file (for tests)")
     ap.add_argument("--url", default=KAIKKI_PL_URL, help="Remote Kaikki pl-extract.jsonl.gz URL")
-    ap.add_argument("--max-forms-per-lemma", type=int, default=12)
+    ap.add_argument("--max-forms-per-lemma", type=int, default=20)
     ap.add_argument("--fallback-seed", action="store_true", help="Fallback to seed if remote download fails")
     args = ap.parse_args()
 

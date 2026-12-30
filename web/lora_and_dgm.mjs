@@ -1,7 +1,7 @@
 // Poziom 4+5+6: Aktywna ciekawość, Sen/Konsolidacja, adapter LoRA (64x8x64, eksperymentalny)
 // oraz ewaluator Darwin Gödel Machine (DGM) z prawdziwą bramką WebAssembly z aim/dgm_gate.aim.
-import { foldPl, THOUGHTS } from './text_utils.mjs?v=15';
-import { extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs?v=15';
+import { foldPl, THOUGHTS } from './text_utils.mjs?v=16';
+import { extractTriplesFromText, upsertTriples } from './knowledge_graph.mjs?v=16';
 
 export function suggestCuriosityQuestion(subject, graph, enabled = true) {
   if (!enabled || !subject) return null;
