@@ -4,7 +4,7 @@
 // 3. Learned RSI formulas, rates & unit converters (forward & inverse linear + unit conversion).
 // 4. Research-mode ONNX client for Iskra-MathNet (chat_math.onnx) + MathHeadAdapter
 //    with normalized SGD, 16-case sanity probe gate & 180-pair wide non-regression guard.
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=16';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=17';
 
 export const MATH_INPUT_DIM = 43;
 export const MATH_HIDDEN2 = 96;

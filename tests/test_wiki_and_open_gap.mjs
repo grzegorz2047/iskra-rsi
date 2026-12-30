@@ -205,7 +205,7 @@ assert.equal(oAfterUndo2.shouldAutoConsolidate, true);
   // Lowercase homograph colliding with proper noun -> prefers common lemma & suppresses raw proper noun
   const lowerInfo = await dictHomo.inspectWord('lasko');
   assert.equal(lowerInfo.lemma, 'lasek');
-  assert.equal(lowerInfo.suppressRawProper, true);
+  assert.equal(lowerInfo.suppressRaw, true);
   assert.equal((await dictHomo.lookup('lasko', 'explicit')).lemma, 'lasek');
   const lowerWikiCands = await extractWikiCandidates('Co wiesz o lasko?', 'lasko', dictHomo);
   assert.ok(lowerWikiCands.includes('lasek'), `expected common lemma in ${JSON.stringify(lowerWikiCands)}`);
@@ -214,7 +214,7 @@ assert.equal(oAfterUndo2.shouldAutoConsolidate, true);
   // Capitalized nominative & inflected proper noun -> keeps proper noun
   const capInfo = await dictHomo.inspectWord('Lasko');
   assert.equal(capInfo.lemma, 'lasko');
-  assert.equal(capInfo.suppressRawProper, false);
+  assert.equal(capInfo.suppressRaw, false);
   assert.equal((await dictHomo.lookup('Lasko', 'explicit')).lemma, 'Lasko');
   const capWikiCands = await extractWikiCandidates('Co wiesz o Lasku?', 'Lasku', dictHomo);
   assert.ok(capWikiCands.includes('lasko'), `expected proper lemma in ${JSON.stringify(capWikiCands)}`);
@@ -222,9 +222,42 @@ assert.equal(oAfterUndo2.shouldAutoConsolidate, true);
   // Lowercase proper noun WITHOUT competing common lemma -> still resolves proper noun
   const noCommonInfo = await dictHomo.inspectWord('mira');
   assert.equal(noCommonInfo.lemma, 'mira');
-  assert.equal(noCommonInfo.suppressRawProper, false);
+  assert.equal(noCommonInfo.suppressRaw, false);
   const noCommonCands = await extractWikiCandidates('Co wiesz o mirze?', 'mirze', dictHomo);
   assert.ok(noCommonCands.includes('mira'), `expected proper noun without common competitor: ${JSON.stringify(noCommonCands)}`);
+
+  // Diacritic-collision homograph: folded key holds different-diacritic common adverb ('łąsko')
+  // while forms['lasko'] points to common noun ('lasek')
+  const dictDia = new DictionaryTool({
+    baseUrl: './dict',
+    fetchJson: async (url) => {
+      if (url.endsWith('manifest.json')) return { source: 'test', license: 'CC' };
+      if (url.endsWith('l.json')) {
+        return {
+          bucket: 'l',
+          entries: {
+            lasko: { w: 'łąsko', p: 'przysł.', d: ['przykładowy przysłówek'] },
+            lasek: { w: 'lasek', p: 'rzecz.', d: ['niewielki las'] },
+          },
+          forms: {
+            lasko: 'lasek',
+          },
+        };
+      }
+      return { bucket: '_', entries: {}, forms: {} };
+    },
+  });
+  const diaInfo = await dictDia.inspectWord('lasko');
+  assert.equal(diaInfo.lemma, 'lasek');
+  assert.equal(diaInfo.exactDiacriticMatch, false);
+  assert.equal(diaInfo.suppressRaw, true);
+  assert.equal((await dictDia.lookup('lasko', 'explicit')).lemma, 'lasek');
+  assert.equal((await dictDia.lookup('lasko', 'explicit')).match_type, 'inflected');
+  assert.equal((await dictDia.lookup('łąsko', 'explicit')).lemma, 'łąsko');
+  assert.equal((await dictDia.lookup('łąsko', 'explicit')).match_type, 'exact');
+  const diaWikiCands = await extractWikiCandidates('Co wiesz o lasko?', 'lasko', dictDia);
+  assert.ok(diaWikiCands.includes('lasek'), `expected common lemma in ${JSON.stringify(diaWikiCands)}`);
+  assert.ok(!diaWikiCands.includes('lasko'), `diacritic-colliding raw form must be suppressed: ${JSON.stringify(diaWikiCands)}`);
 }
 
 console.log('test_wiki_and_open_gap PASSED (WikiTool, lemmatizer, homographs, open KB_MISS, Jak mam na imie, ALL rev#1688 fixes)');

@@ -2,7 +2,7 @@
 // offline Polish Wikipedia intros (`./wiki/*.json` with dictionary lemmatization bridge),
 // calculator registry entry & 2-step working-memory -> long-term consolidation (Undo-synced).
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=16';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=17';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {
@@ -181,10 +181,11 @@ export class DictionaryTool {
         isLowerInput,
         hasEntry: false,
         entryIsProper: false,
+        exactDiacriticMatch: false,
         formTarget: '',
         lemmaIsCommon: false,
         lemma: qFold,
-        suppressRawProper: false,
+        suppressRaw: false,
       };
     }
     const bucket = bucketFor(qFold);
@@ -193,6 +194,7 @@ export class DictionaryTool {
     const formTargetRaw = Object.prototype.hasOwnProperty.call(shard.forms, qFold) ? String(shard.forms[qFold] || '') : '';
     const formTarget = foldPl(formTargetRaw);
     const entryIsProper = isProperEntry(entry);
+    const exactDiacriticMatch = Boolean(entry && String(entry.w || '').toLowerCase() === qClean.toLowerCase());
     let lemmaIsCommon = false;
     if (formTarget) {
       const tBucket = bucketFor(formTarget);
@@ -200,9 +202,10 @@ export class DictionaryTool {
       const lemmaEntry = Object.prototype.hasOwnProperty.call(tShard.entries, formTarget) ? tShard.entries[formTarget] : null;
       lemmaIsCommon = Boolean(lemmaEntry && !isProperEntry(lemmaEntry));
     }
-    const suppressRawProper = Boolean(isLowerInput && entryIsProper && formTarget && lemmaIsCommon);
+    const preferFormCommon = Boolean(isLowerInput && formTarget && lemmaIsCommon && (!entry || entryIsProper || !exactDiacriticMatch));
+    const suppressRaw = Boolean(preferFormCommon && formTarget !== qFold);
     let lemma = qFold;
-    if (isLowerInput && formTarget && (!entry || (entryIsProper && lemmaIsCommon))) {
+    if (preferFormCommon || (isLowerInput && formTarget && !entry)) {
       lemma = formTarget;
     } else if (entry) {
       lemma = foldPl(entry.w || qFold);
@@ -214,10 +217,11 @@ export class DictionaryTool {
       isLowerInput,
       hasEntry: Boolean(entry),
       entryIsProper,
+      exactDiacriticMatch,
       formTarget,
       lemmaIsCommon,
       lemma,
-      suppressRawProper,
+      suppressRaw,
     };
   }
 
@@ -326,11 +330,13 @@ export class DictionaryTool {
       elapsed_ms: Number((nowMs() - t0).toFixed(2)),
     });
 
-    // Pass 0: Lowercase input colliding with a proper noun prefers inflected common-word lemma
+    // Pass 0: Lowercase input colliding with a proper noun or different-diacritic entry prefers inflected common-word lemma
+    const entry0 = Object.prototype.hasOwnProperty.call(shard.entries, qFold) ? shard.entries[qFold] : null;
+    const exactDiacriticMatch = Boolean(entry0 && String(entry0.w || '').toLowerCase() === qClean.toLowerCase());
     if (
       isLowerInput
-      && Object.prototype.hasOwnProperty.call(shard.entries, qFold)
-      && isProperEntry(shard.entries[qFold])
+      && entry0
+      && (isProperEntry(entry0) || !exactDiacriticMatch)
       && Object.prototype.hasOwnProperty.call(shard.forms, qFold)
     ) {
       const targetFold = String(shard.forms[qFold] || '');
@@ -470,29 +476,29 @@ export async function extractWikiCandidates(rawText, subject = '', dictTool = nu
   const subjWords = subjClean.match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [];
   const analyzeTok = async (rawTok) => {
     const tokFold = foldPl(rawTok);
-    if (!dictTool) return { lemma: tokFold, suppressRawProper: false };
+    if (!dictTool) return { lemma: tokFold, suppressRaw: false };
     if (typeof dictTool.inspectWord === 'function') {
       try {
         const info = await dictTool.inspectWord(rawTok);
         if (info && typeof info === 'object') {
-          return { lemma: info.lemma || tokFold, suppressRawProper: Boolean(info.suppressRawProper) };
+          return { lemma: info.lemma || tokFold, suppressRaw: Boolean(info.suppressRaw) };
         }
       } catch (_) {}
     } else if (typeof dictTool.lemmatizeWord === 'function') {
       try {
         const lemma = await dictTool.lemmatizeWord(rawTok);
-        if (lemma) return { lemma, suppressRawProper: false };
+        if (lemma) return { lemma, suppressRaw: false };
       } catch (_) {}
     }
-    return { lemma: tokFold, suppressRawProper: false };
+    return { lemma: tokFold, suppressRaw: false };
   };
 
   if (subjWords.length >= 2 && subjWords.length <= 3) {
     add(subjFold);
   } else if (subjWords.length === 1) {
-    const { lemma, suppressRawProper } = await analyzeTok(subjWords[0]);
+    const { lemma, suppressRaw } = await analyzeTok(subjWords[0]);
     if (lemma) add(lemma);
-    if (!suppressRawProper) add(subjFold);
+    if (!suppressRaw) add(subjFold);
   }
 
   const rawWords = (String(rawText ?? '').match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [])
@@ -508,9 +514,9 @@ export async function extractWikiCandidates(rawText, subject = '', dictTool = nu
   for (let i = rawWords.length - 1; i >= 0; i--) {
     const rawTok = rawWords[i];
     const tok = foldPl(rawTok);
-    const { lemma, suppressRawProper } = await analyzeTok(rawTok);
+    const { lemma, suppressRaw } = await analyzeTok(rawTok);
     if (lemma) add(lemma);
-    if (!suppressRawProper) {
+    if (!suppressRaw) {
       add(tok);
       // Lightweight fallback stem for common Polish plural/accusative endings
       if (tok.length >= 5 && /[eiauy]$/.test(tok)) {
