@@ -15,7 +15,7 @@ import {
   isClearAffirmative,
   isClearNegative,
   stripCorrectionPrefix,
-} from './text_utils.mjs?v=17';
+} from './text_utils.mjs?v=18';
 
 const STYLE_LABELS_PL = {
   balanced: 'zrównoważony',
@@ -110,6 +110,27 @@ function looksLikeSmalltalkShort(text) {
     'pa', 'papa', 'nara', 'do zobaczenia', 'milego dnia', 'dobranoc',
     'rozumiem', 'aha', 'ciekawe', 'brzmi dobrze', 'git', 'fajnie wiedziec',
   ]).has(foldPl(text));
+}
+
+function isBareGapValue(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw || raw.length > 40 || raw.includes('?')) return false;
+  if (looksLikeQuestion(raw) || looksLikeSmalltalkShort(raw) || looksLikeNonFactOrRefusal(raw)) return false;
+  if (isClearNegative(raw) || isClearAffirmative(raw)) return false;
+  const v = raw.replace(/[.!]$/, '').trim();
+  if (!v) return false;
+  // 1. Bare number, decimal, percentage (ASCII digits only for JS<->Python parity)
+  if (/^(?:(?:ok\.?|okolo|około|ponad|prawie|do|od)\s+)?[0-9]+(?:[.,][0-9]+)?%?$/i.test(v)) return true;
+  // 2. Time, score, or time interval with colon
+  if (/^(?:(?:o|od|do|godz\.?)\s+)?[0-9]{1,2}:[0-9]{1,2}(?:\s*[-–—]\s*[0-9]{1,2}:[0-9]{1,2})?$/i.test(v)) return true;
+  // 3. Range, postal code, phone number, or dotted/dashed/slashed date
+  if (/^(?:(?:od|do|w\s+godz\.?)\s+)?\+?[0-9]{1,4}(?:[\s.\-\u2013\u2014][0-9]{1,4}){1,4}$/i.test(v)) return true;
+  if (/^[0-9]{1,2}\/[0-9]{1,2}\/[0-9]{2,4}$/.test(v)) return true;
+  // 4. Number (or numeric range) + single short unit/measure (no verb phrases)
+  if (/^(?:(?:ok\.?|okolo|około|do|od|ponad)\s+)?[0-9]+(?:[.,][0-9]+)?(?:\s*[-–—]\s*[0-9]+(?:[.,][0-9]+)?)?\s*[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ°%]{1,16}$/.test(v)) return true;
+  // 5. Single alphanumeric code (ASCII letters + digits, optional hyphens, no spaces)
+  if (/^(?=[A-Za-z0-9-]{2,16}$)(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(v)) return true;
+  return false;
 }
 
 function isOpenPracticalQuestion(text) {
@@ -356,17 +377,17 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
     const isQ = looksLikeQuestion(text);
     const isSt = looksLikeSmalltalkShort(text);
     const isRefusal = looksLikeNonFactOrRefusal(text);
-    const isBareGapValue = /\d/.test(text) && text.length <= 64 && !isQ && !isSt && !isRefusal && !isClearNegative(text) && !isClearAffirmative(text);
+    const isBareGap = isBareGapValue(text);
     if (isQ || isSt || isRefusal) {
       st.pending_gap = null;
-    } else if (!hasNer && (isBareGapValue || (hasMeaningfulContent(text) && action !== 'NO_LEARN' && (thought === 'ANSWER_BOT_GAP' || (thought === 'TEACH_FACT_OR_DEF' && thoughtProb >= 0.45) || (Boolean(pendingGap.open_q) && text.trim().split(/\s+/).length >= 2))))) {
+    } else if (!hasNer && (isBareGap || (hasMeaningfulContent(text) && action !== 'NO_LEARN' && (thought === 'ANSWER_BOT_GAP' || (thought === 'TEACH_FACT_OR_DEF' && thoughtProb >= 0.45) || (Boolean(pendingGap.open_q) && text.trim().split(/\s+/).length >= 2))))) {
       const pq = String(pendingGap.question || '');
       const isOpenGap = Boolean(pendingGap.open_q);
       st.pending_gap = null;
       const ft = foldPl(text);
       let meta;
       let cid;
-      if (isOpenGap && pq) {
+      if ((isOpenGap || isBareGap) && pq) {
         const cleanQ = pq.trim().replace(/[?!.]+$/, '').trim();
         let ans = text.trim();
         if (ans && !'.!?'.includes(ans[ans.length - 1])) ans += '.';
@@ -393,7 +414,7 @@ export function resolveTurn(rawText, prevState, recallRes, nerRes, pragRes, poli
         || /^(?:zwykle|najczesciej|okolo|ok|mozna|dzieli|gotuje|trwa|wynosi|potrzeba|nalezy|warto|zeby|bo|poniewaz|gdyz)\b/.test(ft)
       );
       const isDef = hasExplicitTeachMarker(text)
-        || isBareGapValue
+        || isBareGap
         || isOpenAnswer
         || /^(?:to|jest to|sa to|oznacza|taki|taka|takie|rodzaj|gatunek|nazwa|system|narzedzie|program|aplikacja|urzadzenie|roslina|zwierze|ptak|ryba|drzewo|grzyb|ser|potrawa|gra|sport|miasto|wies|rzeka|gora|osoba|czlowiek)\b/.test(ft)
         || Boolean(subjStem && ft.startsWith(subjStem));

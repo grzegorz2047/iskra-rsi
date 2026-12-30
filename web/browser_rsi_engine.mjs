@@ -3,11 +3,11 @@
 // użytkownika + recall_sig (app-6), obsługę błędów localStorage i scalanie kart przeglądarki (app-5),
 // pełny snapshot (karty, aliasy, profil, styl, graf, LoRA, DGM) dla każdej mutacji (app-3, rsi-6)
 // oraz twardą ochronę aksjomatów (rsi-4).
-import { foldPl, detectInjection, hasMeaningfulContent, extractFactAnchorsAndTitle } from './text_utils.mjs?v=17';
-import { extractRetrieverFeatures } from './retriever.mjs?v=17';
-import { createEmptyGraph, extractTriplesFromText, upsertTriples, removeTriples, subjectMatches } from './knowledge_graph.mjs?v=17';
-import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=17';
-import { MathHeadAdapter, validateFormulaObject, validateMathAdapterData } from './math_runtime.mjs?v=17';
+import { foldPl, detectInjection, hasMeaningfulContent, hasMeaningfulCardReply, extractFactAnchorsAndTitle } from './text_utils.mjs?v=18';
+import { extractRetrieverFeatures } from './retriever.mjs?v=18';
+import { createEmptyGraph, extractTriplesFromText, upsertTriples, removeTriples, subjectMatches } from './knowledge_graph.mjs?v=18';
+import { RecallLoraAdapter, DgmEvolutionArchive, runConsolidation, validateLoraData } from './lora_and_dgm.mjs?v=18';
+import { MathHeadAdapter, validateFormulaObject, validateMathAdapterData } from './math_runtime.mjs?v=18';
 
 const LS_KEY = 'iskra_rsi_state_v2';
 const LS_CORRUPT_KEY = 'iskra_rsi_state_v2_corrupt_backup';
@@ -559,7 +559,7 @@ export class HybridRsiStore {
 
     if (op.type === 'upsert_card') {
       const c = op.card || {};
-      if (!c.id || !c.reply || !hasMeaningfulContent(c.reply)) {
+      if (!c.id || !c.reply || !hasMeaningfulCardReply(c.reply)) {
         return { ok: false, accepted: false, reason: 'Pusta lub niekompletna karta wiedzy.' };
       }
       if (detectInjection(c.title) || detectInjection(c.reply) || (c.anchors || []).some((a) => detectInjection(a))) {

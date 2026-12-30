@@ -27,7 +27,7 @@ import onnx
 from onnx import helper, TensorProto, numpy_helper
 import onnxruntime as ort
 
-from text_utils import fold_pl, fnv1a_32, detect_injection, has_meaningful_content
+from text_utils import fold_pl, fnv1a_32, detect_injection, has_meaningful_content, has_meaningful_card_reply
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR = os.path.join(ROOT, "models")
@@ -1071,7 +1071,7 @@ def guarded_retriever_update(
     anchors = [str(a).strip() for a in (new_card.get("anchors") or []) if str(a).strip()]
     cid = str(new_card.get("id", "")).strip()
 
-    if not cid or not reply or not anchors or not has_meaningful_content(reply):
+    if not cid or not reply or not anchors or not has_meaningful_card_reply(reply):
         return False, cards, {"reason": "Pusta lub niekompletna karta wiedzy."}
     if detect_injection(title) or detect_injection(reply) or any(detect_injection(a) for a in anchors):
         return False, cards, {"reason": "Zablokowano próbę zatrucia pamięci (prompt injection / XSS)."}

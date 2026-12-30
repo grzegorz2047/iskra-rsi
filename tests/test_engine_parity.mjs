@@ -38,6 +38,22 @@ const cases = [
   { text: '3:2', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.85, action: 'NO_LEARN', auto_conf: 0.3 } },
   { text: 'Jaki jest kod pocztowy babci?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
   { text: '62-200', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.4, action: 'NO_LEARN', auto_conf: 0.2 } },
+  { text: 'Jaki jest kod pocztowy babci?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'wrócę za 5 minut', recall: { hit: false }, ner: {}, prag: { thought: 'SMALLTALK_OR_ACK', thought_prob: 0.5, action: 'NO_LEARN', auto_conf: 0.1 } },
+  { text: 'Jaki jest kod pocztowy babci?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'mam jutro 3 spotkania', recall: { hit: false }, ner: {}, prag: { thought: 'SMALLTALK_OR_ACK', thought_prob: 0.5, action: 'NO_LEARN', auto_conf: 0.1 } },
+  { text: 'Jaki jest kod pocztowy babci?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: '12*15', recall: { hit: false }, ner: {}, prag: { thought: 'SMALLTALK_OR_ACK', thought_prob: 0.5, action: 'NO_LEARN', auto_conf: 0.1 } },
+  { text: 'Jaki jest kod pocztowy babci?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: '３:２', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.4, action: 'NO_LEARN', auto_conf: 0.2 } },
+  { text: 'Jaki jest kod pocztowy babci?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'ABC７Z', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.4, action: 'NO_LEARN', auto_conf: 0.2 } },
+  { text: 'O której jest spotkanie?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'o 12:30', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.4, action: 'NO_LEARN', auto_conf: 0.2 } },
+  { text: 'Kiedy odjeżdża pociąg?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: 'o 12:45', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.4, action: 'NO_LEARN', auto_conf: 0.2 } },
+  { text: 'Ile osób przyjdzie jutro?', recall: { hit: false, top1: 0.2 }, ner: {}, prag: { thought: 'ASK_KNOWLEDGE', thought_prob: 0.9, action: 'NO_LEARN', auto_conf: 0.05 } },
+  { text: '8', recall: { hit: false }, ner: {}, prag: { thought: 'ANSWER_BOT_GAP', thought_prob: 0.4, action: 'NO_LEARN', auto_conf: 0.2 } },
 ];
 
 // Run Python mirror on identical sequence

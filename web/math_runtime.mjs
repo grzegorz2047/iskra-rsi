@@ -4,7 +4,7 @@
 // 3. Learned RSI formulas, rates & unit converters (forward & inverse linear + unit conversion).
 // 4. Research-mode ONNX client for Iskra-MathNet (chat_math.onnx) + MathHeadAdapter
 //    with normalized SGD, 16-case sanity probe gate & 180-pair wide non-regression guard.
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=17';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=18';
 
 export const MATH_INPUT_DIM = 43;
 export const MATH_HIDDEN2 = 96;
@@ -525,20 +525,26 @@ export function detectMathToolCall(rawText) {
 
   // Strict bare-input guards when user did NOT give a math cue word or slash command (kalk-1).
   if (!isExplicitOrCued) {
-    if (/:/.test(raw)) return null; // never parse times like "21:30" or "ratio 16:9" without cue
-    if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(raw) || /\b\d{1,2}-\d{1,2}-\d{4}\b/.test(raw)) return null;
-    if (/^[+-]?\d+(?:[.,]\d+)?%?$/.test(raw)) return null; // bare number or "15%"
-    if (/^\d+(?:-\d+){2,}$/.test(raw) || /^\d+(?:\/\d+){2,}$/.test(raw)) return null; // phones, dates
-    if (/^0\d-\d{3}$/.test(raw)) return null; // Polish postal codes "00-950"
-    if (/^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/.test(raw)) return null; // year ranges "1939-1945"
-    if (/^24\/7$/.test(raw)) return null;
-    const unspacedSlash = raw.match(/^(\d+)\/(\d+)$/);
-    if (unspacedSlash && Number(unspacedSlash[1]) >= 1 && Number(unspacedSlash[1]) <= Number(unspacedSlash[2])) return null; // ratings/scores like "7/7", "50/50", "8/10", "4/5"
-    const unspacedRange = raw.match(/^(\d+)-(\d+)$/);
+    const bare = raw.replace(/[?!.,;:]+$/g, '').trim();
+    if (/:/.test(bare)) return null; // never parse times like "21:30" or "ratio 16:9" without cue
+    if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(bare) || /\b\d{1,2}-\d{1,2}-\d{4}\b/.test(bare)) return null;
+    if (/^[+-]?\d+(?:[.,]\d+)?%?$/.test(bare)) return null; // bare number or "15%"
+    if (/^\d+(?:-\d+){2,}$/.test(bare) || /^\d+(?:\/\d+){2,}$/.test(bare)) return null; // phones, dates
+    if (/^\+?\d{1,3}(?:[\s-]\d{2,4}){2,}$/.test(bare)) return null; // phone numbers like "+48 600 700 800"
+    if (/^\d{2}-\d{3}$/.test(bare)) return null; // Polish postal codes "00-950", "40-001", "62-200"
+    if (/^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/.test(bare)) return null; // year ranges "1939-1945"
+    if (/^24\/7$/.test(bare)) return null;
+    const unspacedSlash = bare.match(/^(\d+(?:[.,]\d+)?)\/(\d+(?:[.,]\d+)?)$/);
+    if (unspacedSlash) {
+      const a = Number(unspacedSlash[1].replace(',', '.'));
+      const b = Number(unspacedSlash[2].replace(',', '.'));
+      if (Number.isFinite(a) && Number.isFinite(b) && a >= 0 && b > 0 && a <= b) return null; // ratings/scores like "0/10", "7/7", "8,5/10", "9/10.", "10/10!"
+    }
+    const unspacedRange = bare.match(/^(\d+)-(\d+)$/);
     if (unspacedRange && Number(unspacedRange[1]) < Number(unspacedRange[2])) return null; // "7-22", "10-15"
-    if (/[+\-*/^]$|^[*/^]/.test(raw)) return null; // trailing/leading binary op
+    if (/[+\-*/^]$|^[*/^]/.test(bare)) return null; // trailing/leading binary op
     // Reject alphanumeric model/code tokens like "MiG-29", "Su-27", "COVID-19"
-    if (/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]\s*-\s*\d|\d\s*-\s*[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]/.test(raw)) return null;
+    if (/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]\s*-\s*\d|\d\s*-\s*[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]/.test(bare)) return null;
   }
 
   const candidate = slash ? slash[1].trim() : normalizePolishMathText(raw);

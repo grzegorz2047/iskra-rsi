@@ -136,6 +136,9 @@ jobs:
             cat _wiki_pl_cache/manifest.json
           fi
 
+      - name: Verify real Kaikki + Wikipedia shards (CI)
+        run: node tests/test_ci_real_shards.mjs --dict _dict_kaikki_cache --wiki _wiki_pl_cache
+
       - name: Assemble static GitHub Pages bundle
         run: |
           rm -rf dist-pages

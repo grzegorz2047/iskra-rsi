@@ -2,30 +2,30 @@
 // Działa na GitHub Pages (100% serverless WASM + localStorage) ORAZ lokalnie z server.py.
 // ZERO przycisków "Popraw / Naucz"!
 import * as ort from './vendor/ort.wasm.min.mjs';
-import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=17';
+import { THOUGHTS, THOUGHT_LABELS_PL, ACTIONS } from './text_utils.mjs?v=18';
 import { PRAG_DIM, extractPragmaticsFeatures } from './pragmatics_features.mjs';
-import { IskraRecall } from './retriever.mjs?v=17';
-import { IskraNer } from './ner.mjs?v=17';
+import { IskraRecall } from './retriever.mjs?v=18';
+import { IskraNer } from './ner.mjs?v=18';
 import { IskraVoice, composeReply } from './nlg.mjs';
-import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=17';
+import { newChatState, resolveTurn } from './dialogue_engine.mjs?v=18';
 import {
   extractTriplesFromText, extractTripleRemovals, upsertTriples, removeTriples, answerMultiHop,
   resolveCoreferenceAndAppend, detectCardConflict, renderGraphSvg,
   applyShortCorrectionToGraph, subjectMatches,
-} from './knowledge_graph.mjs?v=17';
-import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=17';
-import { extractRetrieverFeatures } from './retriever.mjs?v=17';
-import { detectInjection, foldPl } from './text_utils.mjs?v=17';
-import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=17';
+} from './knowledge_graph.mjs?v=18';
+import { suggestCuriosityQuestion, AimWasmGate } from './lora_and_dgm.mjs?v=18';
+import { extractRetrieverFeatures } from './retriever.mjs?v=18';
+import { detectInjection, foldPl } from './text_utils.mjs?v=18';
+import { HybridRsiStore, AXIOM_PROBE_QUERIES } from './browser_rsi_engine.mjs?v=18';
 import {
   DictionaryTool, WikiTool, TOOL_REGISTRY, detectExplicitDictionaryToolCall,
-  detectExplicitWikiToolCall, extractWikiCandidates,
+  detectExplicitWikiToolCall, extractWikiCandidates, extractWikiCandidatesDetailed,
   shouldAutoLookupOnGap, formatDictionaryReply, formatWikiReply,
-} from './tools_runtime.mjs?v=17';
+} from './tools_runtime.mjs?v=18';
 import {
   IskraMathNet, evaluateMathExpr, detectMathToolCall,
   extractMathFormula, matchLearnedFormulaQuery, formatPlNumber,
-} from './math_runtime.mjs?v=17';
+} from './math_runtime.mjs?v=18';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
@@ -1055,7 +1055,7 @@ async function handleSend(rawText) {
     // 0b. Explicit offline tool_use: dictionary_lookup (user non-dict card wins unless user explicitly asked "w słowniku"/"/slownik" — slow-1!)
     const explicitTool = !detectInjection(text) ? detectExplicitDictionaryToolCall(text) : null;
     if (explicitTool) {
-      const forcedDict = /\b(?:w\s+slowniku|\/slownik|\/dict|slownik:|dict:)\b/i.test(foldPl(text)) || /^\/(?:slownik|dict)|^słownik:/i.test(text);
+      const forcedDict = /\b(?:w\s+slowniku|\/slownik|\/dict|slownik:|dict:)\b/i.test(foldPl(text)) || /^\/(?:słownik|slownik|dict)|^słownik:/i.test(text);
       let handledByUserCard = false;
       if (!forcedDict && recallModel) {
         const qKey = foldPl(explicitTool.args.query);
@@ -1297,10 +1297,18 @@ async function handleSend(rawText) {
     if (turn.verdict === 'KB_MISS' && !turn.learn_op) {
       const isOpenQ = Boolean(turn.state.pending_gap?.open_q);
       const subj = turn.state.pending_gap?.subject || '';
+      const subjTrim = subj.trim();
+      const isConceptualSingleLower = (
+        /^(?:co\s+wiesz\s+o|opowiedz\s+(?:mi\s+)?o)\b/.test(foldPl(text))
+        && subjTrim.length >= 3
+        && !/\s/.test(subjTrim)
+        && /^[a-ząćęłńóśźż]/.test(subjTrim)
+        && !/\d/.test(subjTrim)
+      );
       if (isOpenQ) {
-        const wikiCands = await extractWikiCandidates(text, subj, dictTool);
-        if (wikiCands.length) {
-          const wres = await wikiTool.lookupCandidates(wikiCands, 'auto_gap_wiki');
+        const wikiDet = await extractWikiCandidatesDetailed(text, subj, dictTool);
+        if (wikiDet.primary.length) {
+          const wres = await wikiTool.lookupCandidates(wikiDet.primary, 'auto_gap_wiki');
           if (wres.found) {
             const dt = performance.now() - t0;
             await presentWikiLookup(wres, dt, text, prevStateSnap);
@@ -1308,21 +1316,23 @@ async function handleSend(rawText) {
             return;
           }
         }
-        // General dictionary fallback for conceptual "Co wiesz o <lowercase-word>?" / "Opowiedz o <lowercase-word>?"
-        const subjTrim = subj.trim();
-        if (
-          /^(?:co\s+wiesz\s+o|opowiedz\s+(?:mi\s+)?o)\b/.test(foldPl(text))
-          && subjTrim.length >= 3
-          && !/\s/.test(subjTrim)
-          && /^[a-ząćęłńóśźż]/.test(subjTrim)
-          && !/\d/.test(subjTrim)
-        ) {
+        // Prefer common-word dictionary definition before raw fallback (e.g. "Co wiesz o świecie?" -> świat, not town Świecie)
+        if (isConceptualSingleLower) {
           const tres = await dictTool.lookup(subjTrim, 'auto_gap_fallback');
           toolUseTrace = tres;
           if (tres.found && tres.pos !== 'nazwa wł.') {
             const dt = performance.now() - t0;
             await presentDictLookup(tres, dt, text, prevStateSnap);
             renderThoughtDebug(pragRes, recallRes, nerRes, { opening: 'NONE' }, dt, { tool_use: tres });
+            return;
+          }
+        }
+        if (wikiDet.fallback.length) {
+          const wres = await wikiTool.lookupCandidates(wikiDet.fallback, 'auto_gap_wiki');
+          if (wres.found) {
+            const dt = performance.now() - t0;
+            await presentWikiLookup(wres, dt, text, prevStateSnap);
+            renderThoughtDebug(pragRes, recallRes, nerRes, { opening: 'NONE' }, dt, { tool_use: wres });
             return;
           }
         }
@@ -1337,9 +1347,9 @@ async function handleSend(rawText) {
             return;
           }
         }
-        const wikiCands = await extractWikiCandidates(text, subj, dictTool);
-        if (wikiCands.length) {
-          const wres = await wikiTool.lookupCandidates(wikiCands, 'auto_gap_wiki');
+        const wikiDet = await extractWikiCandidatesDetailed(text, subj, dictTool);
+        if (wikiDet.primary.length) {
+          const wres = await wikiTool.lookupCandidates(wikiDet.primary, 'auto_gap_wiki');
           if (wres.found) {
             const dt = performance.now() - t0;
             await presentWikiLookup(wres, dt, text, prevStateSnap);
@@ -1347,21 +1357,23 @@ async function handleSend(rawText) {
             return;
           }
         }
-        // General dictionary fallback for conceptual "Co wiesz o <lowercase-word>?" / "Opowiedz o <lowercase-word>?"
-        const subjTrim = subj.trim();
-        if (
-          /^(?:co\s+wiesz\s+o|opowiedz\s+(?:mi\s+)?o)\b/.test(foldPl(text))
-          && subjTrim.length >= 3
-          && !/\s/.test(subjTrim)
-          && /^[a-ząćęłńóśźż]/.test(subjTrim)
-          && !/\d/.test(subjTrim)
-        ) {
+        // Prefer common-word dictionary definition before raw fallback (e.g. "Co wiesz o świecie?" -> świat, not town Świecie)
+        if (isConceptualSingleLower) {
           const tres = await dictTool.lookup(subjTrim, 'auto_gap_fallback');
           toolUseTrace = tres;
           if (tres.found && tres.pos !== 'nazwa wł.') {
             const dt = performance.now() - t0;
             await presentDictLookup(tres, dt, text, prevStateSnap);
             renderThoughtDebug(pragRes, recallRes, nerRes, { opening: 'NONE' }, dt, { tool_use: tres });
+            return;
+          }
+        }
+        if (wikiDet.fallback.length) {
+          const wres = await wikiTool.lookupCandidates(wikiDet.fallback, 'auto_gap_wiki');
+          if (wres.found) {
+            const dt = performance.now() - t0;
+            await presentWikiLookup(wres, dt, text, prevStateSnap);
+            renderThoughtDebug(pragRes, recallRes, nerRes, { opening: 'NONE' }, dt, { tool_use: wres });
             return;
           }
         }
@@ -1490,8 +1502,10 @@ async function handleSend(rawText) {
           version: lr.version,
         };
       } else {
-        // Revert speculative graph write if card commit was rejected!
+        // Revert speculative graph write if card commit was rejected! Never claim "Zapamiętałem..." on rejection.
         store.graph = graphBeforeTurn;
+        chatState = prevStateSnap;
+        finalReply = `Nie zapisałem tej informacji: ${lr.reason || 'nie przeszła kontroli jakości lub bezpieczeństwa.'}`;
         toastToShow = { kind: 'danger', title: 'Filtr odrzucił aktualizację', detail: lr.reason || 'Nie przeszło kontroli bezpieczeństwa.', thought: turn.thought, thought_label: THOUGHT_LABELS_PL[turn.thought] || turn.thought, prob: turn.thought_prob, can_undo: false };
       }
     } else if (extraTriples.length && feats.multihop && turn.verdict === 'SMALLTALK') {

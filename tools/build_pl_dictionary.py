@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -263,7 +264,7 @@ def _is_good_word(word: str) -> bool:
 
 
 def _empty_shards() -> Dict[str, Dict[str, Any]]:
-    return {b: {"bucket": b, "entries": {}, "forms": {}} for b in _all_buckets()}
+    return {b: {"bucket": b, "entries": {}, "exact": {}, "forms": {}} for b in _all_buckets()}
 
 
 def _is_proper(word: str, pos_pl: str) -> bool:
@@ -279,7 +280,7 @@ def _add_entry(
     *,
     prefer_existing: bool = False,
 ) -> Tuple[int, int]:
-    w = str(word or "").strip()
+    w = unicodedata.normalize("NFC", str(word or "").strip())
     if not _is_good_word(w):
         return 0, 0
     kf = fold_pl(w)
@@ -303,28 +304,43 @@ def _add_entry(
 
     b = _bucket_for(kf)
     entries = shards[b]["entries"]
+    exact = shards[b]["exact"]
     added_lemma = 0
     new_is_proper = _is_proper(w, pos_pl)
+    new_obj = {"w": w, "p": pos_pl or "", "d": clean_defs}
+
+    def _merge_defs(target: Dict[str, Any]) -> None:
+        if len(target["d"]) < 2:
+            t_seen = {fold_pl(x) for x in target["d"]}
+            for cd in clean_defs:
+                if fold_pl(cd) not in t_seen and len(target["d"]) < 2:
+                    target["d"].append(cd)
+                    t_seen.add(fold_pl(cd))
+
     if kf not in entries:
-        entries[kf] = {"w": w, "p": pos_pl or "", "d": clean_defs}
+        entries[kf] = new_obj
         added_lemma = 1
     elif not prefer_existing:
         cur = entries[kf]
-        cur_is_proper = _is_proper(cur.get("w", ""), cur.get("p", ""))
-        if cur_is_proper and not new_is_proper:
-            entries[kf] = {"w": w, "p": pos_pl or "", "d": clean_defs}
-        elif not cur_is_proper and new_is_proper:
-            pass
-        elif len(cur["d"]) < 2:
-            cur_seen = {fold_pl(x) for x in cur["d"]}
-            for cd in clean_defs:
-                if fold_pl(cd) not in cur_seen and len(cur["d"]) < 2:
-                    cur["d"].append(cd)
-                    cur_seen.add(fold_pl(cd))
+        cur_w = cur.get("w", "")
+        cur_is_proper = _is_proper(cur_w, cur.get("p", ""))
+        if cur_w == w:
+            _merge_defs(cur)
+        elif cur_is_proper and not new_is_proper:
+            # Preserve the displaced proper noun under its exact spelling before promoting the common word.
+            if cur_w and cur_w not in exact:
+                exact[cur_w] = cur
+            entries[kf] = new_obj
+        else:
+            # Keep colliding proper noun or diacritic-distinct homograph (e.g. Łódź/łódź, Hel/hel, sąd/sad) in `exact`.
+            if w not in exact:
+                exact[w] = new_obj
+            else:
+                _merge_defs(exact[w])
 
     added_forms = 0
     for fm in forms:
-        fm_s = str(fm or "").strip()
+        fm_s = unicodedata.normalize("NFC", str(fm or "").strip())
         if not _is_good_word(fm_s) or " " in fm_s:
             continue
         ff = fold_pl(fm_s)
@@ -422,14 +438,17 @@ def write_shards(
 ) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     total_bytes = 0
+    exact_count = 0
     max_shard_bytes = 0
     max_shard_name = ""
     for b in _all_buckets():
         payload = shards[b]
+        exact_count += len(payload["exact"])
         # Deterministic ordering
         ordered = {
             "bucket": b,
             "entries": dict(sorted(payload["entries"].items())),
+            "exact": dict(sorted(payload["exact"].items())),
             "forms": dict(sorted(payload["forms"].items())),
         }
         raw = json.dumps(ordered, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -446,6 +465,7 @@ def write_shards(
         "source": source_name,
         "license": license_name,
         "lemmas_count": lemmas_count,
+        "exact_count": exact_count,
         "forms_count": forms_count,
         "shards": len(_all_buckets()),
         "total_bytes": total_bytes,

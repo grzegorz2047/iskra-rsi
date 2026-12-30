@@ -208,6 +208,10 @@ export function hasMeaningfulContent(text) {
   return toks.some((t) => t.length >= 2);
 }
 
+export function hasMeaningfulCardReply(text) {
+  return hasMeaningfulContent(text) || /[0-9]/.test(String(text ?? ''));
+}
+
 export function hasExplicitTeachMarker(text) {
   return EXPLICIT_TEACH_FOLDED_RE.test(foldPl(text));
 }
@@ -357,7 +361,9 @@ export function extractFactAnchorsAndTitle(rawText, pendingQuestion = null, isCo
   if (colonIdx >= 2 && colonIdx <= 48) {
     const cand = trimChars(cleaned.slice(0, colonIdx), ' \t"\'„”«»');
     const cf = foldPl(cand);
-    if (cf.length >= 2 && cf.length <= 48 && cand.split(/\s+/).length <= 5 && !/^\d+$/.test(cf)) {
+    const afterColon = cleaned.slice(colonIdx + 1);
+    const isTimeLike = /^\d{2}(?:\D|$)/.test(afterColon) && /^(?:[a-z]{1,2}\s+)?[0-9]{1,2}$/.test(cf);
+    if (cf.length >= 2 && cf.length <= 48 && cand.split(/\s+/).length <= 5 && !/^[0-9]+$/.test(cf) && !isTimeLike && !/^(?:[a-z]{1,2}\s+)?[0-9]+$/.test(cf)) {
       subject = cand;
     }
   }

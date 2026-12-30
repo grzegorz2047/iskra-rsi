@@ -90,6 +90,63 @@ def main() -> None:
             "senses": [{"glosses": ["przykładowa nazwa własna miejscowości"]}],
             "forms": [{"form": "Laska", "tags": ["genitive", "singular"]}],
         },
+        # Proper vs common with identical folded key (`Łódź`/`łódź`, `Hel`/`hel`, `Piła`/`piła`) + diacritic pair (`sąd`/`sad`)
+        {
+            "word": "Łódź",
+            "lang_code": "pl",
+            "pos": "name",
+            "senses": [{"glosses": ["miasto w środkowej Polsce"]}],
+            "forms": [{"form": "Łodzi", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "łódź",
+            "lang_code": "pl",
+            "pos": "noun",
+            "senses": [{"glosses": ["niewielka jednostka pływająca"]}],
+            "forms": [{"form": "łodzi", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "Hel",
+            "lang_code": "pl",
+            "pos": "name",
+            "senses": [{"glosses": ["miasto na Mierzei Helskiej"]}],
+            "forms": [{"form": "Helu", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "hel",
+            "lang_code": "pl",
+            "pos": "noun",
+            "senses": [{"glosses": ["pierwiastek chemiczny, gaz szlachetny"]}],
+            "forms": [{"form": "helu", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "sad",
+            "lang_code": "pl",
+            "pos": "noun",
+            "senses": [{"glosses": ["teren obsadzony drzewami owocowymi"]}],
+            "forms": [{"form": "sadu", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "sąd",
+            "lang_code": "pl",
+            "pos": "noun",
+            "senses": [{"glosses": ["organ wymiaru sprawiedliwości"]}],
+            "forms": [{"form": "sądu", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "Piła",
+            "lang_code": "pl",
+            "pos": "name",
+            "senses": [{"glosses": ["miasto w województwie wielkopolskim"]}],
+            "forms": [{"form": "Piły", "tags": ["genitive", "singular"]}],
+        },
+        {
+            "word": "piła",
+            "lang_code": "pl",
+            "pos": "noun",
+            "senses": [{"glosses": ["narzędzie do cięcia drewna lub metalu"]}],
+            "forms": [{"form": "piły", "tags": ["genitive", "singular"]}],
+        },
         {
             "word": "lasek",
             "lang_code": "pl",
@@ -164,8 +221,22 @@ def main() -> None:
         l_shard = json.loads((out_dir / "l.json").read_text(encoding="utf-8"))
         assert l_shard["entries"]["lasko"]["p"] == "nazwa wł."
         assert l_shard["forms"].get("lasko") == "lasek"
+        # Displaced proper nouns & diacritic twins survive in `exact`
+        assert l_shard["entries"]["lodz"]["w"] == "łódź"
+        assert l_shard["entries"]["lodz"]["p"] == "rzecz."
+        assert l_shard["exact"]["Łódź"]["p"] == "nazwa wł."
+        h_shard = json.loads((out_dir / "h.json").read_text(encoding="utf-8"))
+        assert h_shard["entries"]["hel"]["w"] == "hel"
+        assert h_shard["exact"]["Hel"]["p"] == "nazwa wł."
+        p_shard2 = json.loads((out_dir / "p.json").read_text(encoding="utf-8"))
+        assert p_shard2["entries"]["pila"]["w"] == "piła"
+        assert p_shard2["exact"]["Piła"]["p"] == "nazwa wł."
+        s_shard = json.loads((out_dir / "s.json").read_text(encoding="utf-8"))
+        assert s_shard["entries"]["sad"]["w"] == "sad"
+        assert s_shard["exact"]["sąd"]["w"] == "sąd"
+        assert manifest.get("exact_count", 0) >= 4
 
-        print("test_build_dict PASSED (lang filter, gloss skip, forms, homographs, 27 shards + manifest)")
+        print("test_build_dict PASSED (lang filter, gloss skip, forms, homographs, exact collisions, 27 shards + manifest)")
 
 
 if __name__ == "__main__":

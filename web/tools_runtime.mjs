@@ -2,7 +2,7 @@
 // offline Polish Wikipedia intros (`./wiki/*.json` with dictionary lemmatization bridge),
 // calculator registry entry & 2-step working-memory -> long-term consolidation (Undo-synced).
 // Zero external API calls from the browser (100% same-origin under CSP `'self'`).
-import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=17';
+import { foldPl, detectInjection, hasExplicitTeachMarker } from './text_utils.mjs?v=18';
 
 export const TOOL_REGISTRY = {
   dictionary_lookup: {
@@ -52,8 +52,22 @@ const STEM_SUFFIXES = [
   'ej', 'ie', 'em', 'om', 'ow', 'a', 'u', 'y', 'i', 'e',
 ];
 
+const PL_CASE_FOLD = {
+  ą: 'a', ć: 'c', ę: 'e', ł: 'l', ń: 'n', ó: 'o', ś: 's', ź: 'z', ż: 'z',
+  Ą: 'a', Ć: 'c', Ę: 'e', Ł: 'l', Ń: 'n', Ó: 'o', Ś: 's', Ź: 'z', Ż: 'z',
+};
+
+function foldKeepLen(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    out += (PL_CASE_FOLD[ch] ?? ch).toLowerCase();
+  }
+  return out;
+}
+
 export function cleanDictQuery(raw) {
-  let s = String(raw ?? '').trim();
+  let s = String(raw ?? '').normalize('NFC').trim();
   s = s.replace(/^["'„”«»\s]+|["'„”«».,!?;:\s]+$/g, '');
   s = s.replace(/^(?:slowo|słowo|pojecie|pojęcie|termin|wyraz|haslo|hasło|wyrazenie|wyrażenie|definicj[aeę]|znaczeni[ea])\s+/i, '');
   s = s.replace(/^["'„”«»\s]+|["'„”«».,!?;:\s]+$/g, '');
@@ -61,12 +75,13 @@ export function cleanDictQuery(raw) {
 }
 
 export function detectExplicitDictionaryToolCall(rawText) {
-  const raw = String(rawText ?? '').trim();
+  const raw = String(rawText ?? '').normalize('NFC').trim();
   if (!raw || detectInjection(raw) || hasExplicitTeachMarker(raw)) return null;
   const f = foldPl(raw);
+  const fv = foldKeepLen(raw);
 
   // Reject declarative teaching sentences about meanings ("Znaczenie słowa X to Y", "Definicja słowa X jest ...") (slow-2!)
-  if (!raw.includes('?') && /\b(?:to|jest|oznacza|znaczy)\b/.test(f) && !/^(?:\/(?:slownik|dict)|słownik\s*:|slownik\s*:|sprawdz|poszukaj|szukaj|znajdz)/i.test(raw)) {
+  if (!raw.includes('?') && /\b(?:to|jest|oznacza|znaczy)\b/.test(f) && !/^(?:\/(?:słownik|slownik|dict)|słownik\s*:|slownik\s*:|sprawdź|sprawdz|poszukaj|szukaj|znajdź|znajdz)/i.test(raw)) {
     return null;
   }
 
@@ -77,15 +92,16 @@ export function detectExplicitDictionaryToolCall(rawText) {
     /^(?:slownik|dict)\s+(.{2,48})$/,
   ];
   for (const rx of patterns) {
-    const m = f.match(rx);
-    if (m) {
-      const q = cleanDictQuery(m[1]);
+    const m = fv.match(rx);
+    if (m && m[1]) {
+      const start = fv.indexOf(m[1], m.index || 0);
+      const q = cleanDictQuery(start >= 0 ? raw.slice(start, start + m[1].length) : m[1]);
       if (q && q.length >= 2 && !detectInjection(q)) {
         return { tool: 'dictionary_lookup', args: { query: q }, trigger: 'explicit' };
       }
     }
   }
-  const slash = raw.match(/^(?:\/(?:slownik|dict)|słownik\s*:|slownik\s*:)\s*(.{2,48})$/i);
+  const slash = raw.match(/^(?:\/(?:słownik|slownik|dict)|słownik\s*:|slownik\s*:)\s*(.{2,48})$/i);
   if (slash) {
     const q = cleanDictQuery(slash[1]);
     if (q && q.length >= 2 && !detectInjection(q)) {
@@ -181,6 +197,7 @@ export class DictionaryTool {
         isLowerInput,
         hasEntry: false,
         entryIsProper: false,
+        hasProperTwin: false,
         exactDiacriticMatch: false,
         formTarget: '',
         lemmaIsCommon: false,
@@ -191,10 +208,24 @@ export class DictionaryTool {
     const bucket = bucketFor(qFold);
     const shard = await this.loadShard(bucket);
     const entry = Object.prototype.hasOwnProperty.call(shard.entries, qFold) ? shard.entries[qFold] : null;
+    const exactMap = (shard.exact && typeof shard.exact === 'object') ? shard.exact : {};
+    const exactHit = Object.prototype.hasOwnProperty.call(exactMap, qClean) ? exactMap[qClean] : null;
+    let hasProperTwin = isProperEntry(entry);
+    if (!hasProperTwin) {
+      for (const ex of Object.values(exactMap)) {
+        if (ex && isProperEntry(ex) && foldPl(ex.w || '') === qFold) {
+          hasProperTwin = true;
+          break;
+        }
+      }
+    }
     const formTargetRaw = Object.prototype.hasOwnProperty.call(shard.forms, qFold) ? String(shard.forms[qFold] || '') : '';
     const formTarget = foldPl(formTargetRaw);
     const entryIsProper = isProperEntry(entry);
-    const exactDiacriticMatch = Boolean(entry && String(entry.w || '').toLowerCase() === qClean.toLowerCase());
+    const exactDiacriticMatch = Boolean(
+      (entry && String(entry.w || '').toLowerCase() === qClean.toLowerCase())
+      || (exactHit && !isProperEntry(exactHit)),
+    );
     let lemmaIsCommon = false;
     if (formTarget) {
       const tBucket = bucketFor(formTarget);
@@ -205,8 +236,10 @@ export class DictionaryTool {
     const preferFormCommon = Boolean(isLowerInput && formTarget && lemmaIsCommon && (!entry || entryIsProper || !exactDiacriticMatch));
     const suppressRaw = Boolean(preferFormCommon && formTarget !== qFold);
     let lemma = qFold;
-    if (preferFormCommon || (isLowerInput && formTarget && !entry)) {
+    if (preferFormCommon || (isLowerInput && formTarget && !entry && !exactHit)) {
       lemma = formTarget;
+    } else if (exactHit) {
+      lemma = foldPl(exactHit.w || qFold);
     } else if (entry) {
       lemma = foldPl(entry.w || qFold);
     } else if (formTarget) {
@@ -215,8 +248,9 @@ export class DictionaryTool {
     return {
       folded: qFold,
       isLowerInput,
-      hasEntry: Boolean(entry),
+      hasEntry: Boolean(entry || exactHit),
       entryIsProper,
+      hasProperTwin,
       exactDiacriticMatch,
       formTarget,
       lemmaIsCommon,
@@ -274,17 +308,18 @@ export class DictionaryTool {
   async loadShard(bucket) {
     const key = /^[a-z]$/.test(bucket) ? bucket : '_';
     if (this.shardCache.has(key)) return this.shardCache.get(key);
-    let data;
     try {
-      data = await this._fetchJson(`${this.baseUrl}/${key}.json`);
+      const data = await this._fetchJson(`${this.baseUrl}/${key}.json`);
       if (!data || typeof data !== 'object') throw new Error('Invalid shard');
       if (!data.entries || typeof data.entries !== 'object') data.entries = {};
+      if (!data.exact || typeof data.exact !== 'object') data.exact = {};
       if (!data.forms || typeof data.forms !== 'object') data.forms = {};
+      this.shardCache.set(key, data);
+      return data;
     } catch (_) {
-      data = { bucket: key, entries: {}, forms: {} };
+      // Do not cache transient fetch failures — next query retries cleanly.
+      return { bucket: key, entries: {}, exact: {}, forms: {} };
     }
-    this.shardCache.set(key, data);
-    return data;
   }
 
   async lookup(rawQuery, trigger = 'auto') {
@@ -310,9 +345,12 @@ export class DictionaryTool {
     }
 
     const qFold = foldPl(qClean);
+    const qLow = qClean.toLowerCase();
     const isLowerInput = /^[a-ząćęłńóśźż]/.test(qClean);
+    const isUpperInput = /^[A-ZĄĆĘŁŃÓŚŹŻ]/.test(qClean);
     const bucket = bucketFor(qFold);
     const shard = await this.loadShard(bucket);
+    const exactMap = (shard.exact && typeof shard.exact === 'object') ? shard.exact : {};
 
     const buildHit = (entry, matchType, usedBucket) => ({
       tool: 'dictionary_lookup',
@@ -330,9 +368,27 @@ export class DictionaryTool {
       elapsed_ms: Number((nowMs() - t0).toFixed(2)),
     });
 
-    // Pass 0: Lowercase input colliding with a proper noun or different-diacritic entry prefers inflected common-word lemma
+    // Pass -1: Exact original-spelling match (handles Łódź/łódź, Hel/hel, sąd/sad, wąż/waż, Radom, Świecie).
     const entry0 = Object.prototype.hasOwnProperty.call(shard.entries, qFold) ? shard.entries[qFold] : null;
-    const exactDiacriticMatch = Boolean(entry0 && String(entry0.w || '').toLowerCase() === qClean.toLowerCase());
+    if (entry0 && String(entry0.w || '') === qClean) {
+      return buildHit(entry0, 'exact', bucket);
+    }
+    if (Object.prototype.hasOwnProperty.call(exactMap, qClean)) {
+      return buildHit(exactMap[qClean], 'exact', bucket);
+    }
+    if (isUpperInput) {
+      if (entry0 && String(entry0.w || '').toLowerCase() === qLow) {
+        return buildHit(entry0, 'exact', bucket);
+      }
+      for (const ex of Object.values(exactMap)) {
+        if (ex && String(ex.w || '').toLowerCase() === qLow) {
+          return buildHit(ex, 'exact', bucket);
+        }
+      }
+    }
+
+    // Pass 0: Lowercase input colliding with a proper noun or different-diacritic entry prefers inflected common-word lemma
+    const exactDiacriticMatch = Boolean(entry0 && String(entry0.w || '').toLowerCase() === qLow);
     if (
       isLowerInput
       && entry0
@@ -347,16 +403,23 @@ export class DictionaryTool {
       }
     }
 
-    // Pass 1: Exact lemma match
-    if (Object.prototype.hasOwnProperty.call(shard.entries, qFold)) {
-      return buildHit(shard.entries[qFold], 'exact', bucket);
+    // Pass 1: Exact folded lemma match
+    if (entry0) {
+      return buildHit(entry0, 'exact', bucket);
     }
 
-    // Pass 2: Inflected form -> lemma (cross-shard safe)
+    // Pass 2: Inflected form -> lemma (cross-shard safe, prefers proper twin for capitalized queries)
     if (Object.prototype.hasOwnProperty.call(shard.forms, qFold)) {
       const targetFold = String(shard.forms[qFold] || '');
       const tBucket = bucketFor(targetFold);
       const tShard = tBucket === bucket ? shard : await this.loadShard(tBucket);
+      if (isUpperInput && tShard.exact && typeof tShard.exact === 'object') {
+        for (const ex of Object.values(tShard.exact)) {
+          if (ex && isProperEntry(ex) && foldPl(ex.w || '') === targetFold) {
+            return buildHit(ex, 'inflected', tBucket);
+          }
+        }
+      }
       if (Object.prototype.hasOwnProperty.call(tShard.entries, targetFold)) {
         return buildHit(tShard.entries[targetFold], 'inflected', tBucket);
       }
@@ -419,22 +482,21 @@ const WIKI_STOPWORDS = new Set([
   'czasu', 'minut', 'godzin', 'dni', 'razy', 'kawalkow', 'kawalki', 'czesci', 'osob',
   'gram', 'gramow', 'litrow', 'procent', 'stopni', 'kalorii', 'kolor', 'koloru',
   'ilez', 'da', 'moze', 'moge', 'powinno', 'wylacz', 'sposob', 'jaki',
-  'godzina', 'godziny', 'godzinie', 'godzinach', 'praca', 'pracy', 'prace',
-  'przyjec', 'otwarcia', 'numer', 'wynik', 'termin', 'adres', 'znizka', 'finalu', 'szkolnego',
 ]);
 
 export function detectExplicitWikiToolCall(rawText) {
-  const raw = String(rawText ?? '').trim();
+  const raw = String(rawText ?? '').normalize('NFC').trim();
   if (!raw || detectInjection(raw)) return null;
-  const f = foldPl(raw);
+  const fv = foldKeepLen(raw);
   const patterns = [
     /(?:sprawdz|poszukaj|szukaj|znajdz)\s+w\s+(?:wikipedii|wiki|encyklopedii)(?:\s+(?:haslo|artykul|o))?\s+(.{2,64})$/,
     /^(?:wikipedia|wiki|encyklopedia)\s+(.{2,64})$/,
   ];
   for (const rx of patterns) {
-    const m = f.match(rx);
-    if (m) {
-      const q = cleanDictQuery(m[1]);
+    const m = fv.match(rx);
+    if (m && m[1]) {
+      const start = fv.indexOf(m[1], m.index || 0);
+      const q = cleanDictQuery(start >= 0 ? raw.slice(start, start + m[1].length) : m[1]);
       if (q && q.length >= 2 && !detectInjection(q)) {
         return { tool: 'wiki_lookup', args: { query: q }, trigger: 'explicit' };
       }
@@ -450,63 +512,99 @@ export function detectExplicitWikiToolCall(rawText) {
   return null;
 }
 
-export async function extractWikiCandidates(rawText, subject = '', dictTool = null) {
-  if (detectInjection(rawText) || detectInjection(subject)) return [];
-  // Product / model code guard: skip auto-wiki on codes like X99, XYZ99, Pro-200 (seen live in v2.7!)
-  if (/\b[A-Za-z]{1,4}[-]?\d{2,4}\b/.test(String(rawText ?? ''))) return [];
-  const fRaw = foldPl(rawText);
-  if (/\b(?:godziny\s+(?:pracy|otwarcia|przyjec|urzedowania)|numer\s+(?:do|telefonu)|kod\s+(?:do|pocztowy|bramy|domofonu)|termin\s+(?:zaplaty|spotkania|projektu|wizyty)|wynik\s+(?:meczu|finalu|spotkania)|znizka\s+dla)\b/.test(fRaw)) {
-    return [];
+function splitTokensWithHyphens(str) {
+  const raw = String(str ?? '').normalize('NFC');
+  const matches = raw.match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [];
+  const out = [];
+  for (const tok of matches) {
+    if (!tok) continue;
+    out.push(tok);
+    if (tok.includes('-')) {
+      for (const part of tok.split('-')) {
+        if (part.length >= 2) out.push(part);
+      }
+    }
   }
+  return out;
+}
+
+export async function extractWikiCandidatesDetailed(rawText, subject = '', dictTool = null) {
+  if (detectInjection(rawText) || detectInjection(subject)) return { primary: [], fallback: [], all: [] };
+  const rawStr = String(rawText ?? '').normalize('NFC');
+  // Product / model code guard: skip auto-wiki on codes like X99, XYZ99, Pro-200 (seen live in v2.7!)
+  if (/\b[A-Za-z]{1,4}[-]?\d{2,4}\b/.test(rawStr)) return { primary: [], fallback: [], all: [] };
+  const fRaw = foldPl(rawStr);
+  if (/\b(?:godziny\s+(?:pracy|otwarcia|przyjec|urzedowania)|numer\s+(?:do|telefonu)|kod\s+(?:do|pocztowy|bramy|domofonu)|termin\s+(?:zaplaty|spotkania|projektu|wizyty)|wynik\s+(?:meczu|spotkania|gry)|znizka\s+dla)\b/.test(fRaw)) {
+    return { primary: [], fallback: [], all: [] };
+  }
+  const isGeoQuery = /^(?:gdzie\s+(?:lezy|jest|znajduje\s+sie|miesci\s+sie)|w\s+jakim\s+(?:kraju|wojewodztwie|regionie|miescie)\s+(?:lezy|jest))\b/.test(fRaw);
+
   const subjClean = cleanDictQuery(subject);
   const subjFold = foldPl(subjClean);
   const subjFirst = subjFold.split(/\s+/)[0] || '';
-  if (subjFirst && NON_DICT_PREFIXES.has(subjFirst)) return [];
+  if (subjFirst && NON_DICT_PREFIXES.has(subjFirst)) return { primary: [], fallback: [], all: [] };
 
-  const cands = [];
-  const seen = new Set();
-  const add = (x) => {
+  const primary = [];
+  const fallback = [];
+  const seenPrimary = new Set();
+  const seenFallback = new Set();
+  const addTo = (arr, seen, x) => {
     const fx = foldPl(x);
     if (!fx || fx.length < 2 || fx.length > 64 || seen.has(fx) || WIKI_STOPWORDS.has(fx)) return;
     if (/^\d+$/.test(fx)) return;
     seen.add(fx);
-    cands.push(fx);
+    arr.push(fx);
+  };
+  const add = (x) => addTo(primary, seenPrimary, x);
+  const addFallback = (x) => {
+    const fx = foldPl(x);
+    if (!seenPrimary.has(fx)) addTo(fallback, seenFallback, x);
   };
 
-  const subjWords = subjClean.match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [];
+  const subjWordsRaw = subjClean.match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [];
   const analyzeTok = async (rawTok) => {
     const tokFold = foldPl(rawTok);
-    if (!dictTool) return { lemma: tokFold, suppressRaw: false };
+    if (!dictTool) return { lemma: tokFold, suppressRaw: false, hasProperTwin: false };
     if (typeof dictTool.inspectWord === 'function') {
       try {
         const info = await dictTool.inspectWord(rawTok);
         if (info && typeof info === 'object') {
-          return { lemma: info.lemma || tokFold, suppressRaw: Boolean(info.suppressRaw) };
+          return {
+            lemma: info.lemma || tokFold,
+            suppressRaw: Boolean(info.suppressRaw),
+            hasProperTwin: Boolean(info.hasProperTwin),
+          };
         }
       } catch (_) {}
     } else if (typeof dictTool.lemmatizeWord === 'function') {
       try {
         const lemma = await dictTool.lemmatizeWord(rawTok);
-        if (lemma) return { lemma, suppressRaw: false };
+        if (lemma) return { lemma, suppressRaw: false, hasProperTwin: false };
       } catch (_) {}
     }
-    return { lemma: tokFold, suppressRaw: false };
+    return { lemma: tokFold, suppressRaw: false, hasProperTwin: false };
   };
 
-  if (subjWords.length >= 2 && subjWords.length <= 3) {
+  if (subjWordsRaw.length >= 2 && subjWordsRaw.length <= 3) {
     add(subjFold);
-  } else if (subjWords.length === 1) {
-    const { lemma, suppressRaw } = await analyzeTok(subjWords[0]);
-    if (lemma) add(lemma);
-    if (!suppressRaw) add(subjFold);
+  } else if (subjWordsRaw.length === 1) {
+    const { lemma, suppressRaw, hasProperTwin } = await analyzeTok(subjWordsRaw[0]);
+    if (isGeoQuery && hasProperTwin) {
+      add(subjFold);
+      if (lemma) add(lemma);
+    } else {
+      if (lemma) add(lemma);
+      if (suppressRaw) addFallback(subjFold);
+      else add(subjFold);
+    }
   }
 
-  const rawWords = (String(rawText ?? '').match(/[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9-]+/g) || [])
+  const rawWords = splitTokensWithHyphens(rawStr)
     .filter((w) => {
       const fw = foldPl(w);
       return fw.length >= 3 && !WIKI_STOPWORDS.has(fw) && !NON_DICT_PREFIXES.has(fw);
     });
-  // 2-word phrases first (e.g. "uklad sloneczny", "pilka nozna", "kopalnia soli")
+  // 2-word phrases first (e.g. "uklad sloneczny", "pilka nozna", "kopalnia soli", "sklodowskiej curie")
   for (let i = 0; i + 1 < rawWords.length; i++) {
     add(`${foldPl(rawWords[i])} ${foldPl(rawWords[i + 1])}`);
   }
@@ -514,18 +612,36 @@ export async function extractWikiCandidates(rawText, subject = '', dictTool = nu
   for (let i = rawWords.length - 1; i >= 0; i--) {
     const rawTok = rawWords[i];
     const tok = foldPl(rawTok);
-    const { lemma, suppressRaw } = await analyzeTok(rawTok);
-    if (lemma) add(lemma);
-    if (!suppressRaw) {
+    const { lemma, suppressRaw, hasProperTwin } = await analyzeTok(rawTok);
+    if (isGeoQuery && hasProperTwin) {
       add(tok);
-      // Lightweight fallback stem for common Polish plural/accusative endings
-      if (tok.length >= 5 && /[eiauy]$/.test(tok)) {
-        add(`${tok.slice(0, -1)}a`);
-        add(tok.slice(0, -1));
+      if (lemma) add(lemma);
+    } else {
+      if (lemma) add(lemma);
+      if (suppressRaw) {
+        addFallback(tok);
+      } else {
+        add(tok);
+        // Lightweight fallback stem for common Polish plural/accusative endings
+        if (tok.length >= 5 && /[eiauy]$/.test(tok)) {
+          add(`${tok.slice(0, -1)}a`);
+          add(tok.slice(0, -1));
+        }
       }
     }
   }
-  return cands.slice(0, 12);
+  const cleanFallback = fallback.filter((x) => !seenPrimary.has(x));
+  const all = [...primary, ...cleanFallback].slice(0, 12);
+  return {
+    primary: primary.slice(0, 12),
+    fallback: cleanFallback.slice(0, Math.max(0, 12 - Math.min(primary.length, 12))),
+    all,
+  };
+}
+
+export async function extractWikiCandidates(rawText, subject = '', dictTool = null) {
+  const det = await extractWikiCandidatesDetailed(rawText, subject, dictTool);
+  return det.all;
 }
 
 export class WikiTool {
@@ -554,17 +670,17 @@ export class WikiTool {
   async loadShard(bucket) {
     const key = /^[a-z]$/.test(bucket) ? bucket : '_';
     if (this.shardCache.has(key)) return this.shardCache.get(key);
-    let data;
     try {
-      data = await this._fetchJson(`${this.baseUrl}/${key}.json`);
+      const data = await this._fetchJson(`${this.baseUrl}/${key}.json`);
       if (!data || typeof data !== 'object') throw new Error('Invalid wiki shard');
       if (!data.entries || typeof data.entries !== 'object') data.entries = {};
       if (!data.aliases || typeof data.aliases !== 'object') data.aliases = {};
+      this.shardCache.set(key, data);
+      return data;
     } catch (_) {
-      data = { bucket: key, entries: {}, aliases: {} };
+      // Do not cache transient fetch failures — next query retries cleanly.
+      return { bucket: key, entries: {}, aliases: {} };
     }
-    this.shardCache.set(key, data);
-    return data;
   }
 
   recordWorkingMemoryHit(res, alreadySavedInCards = false) {

@@ -297,6 +297,11 @@ def has_meaningful_content(text: str) -> bool:
     return any(len(t) >= 2 for t in toks)
 
 
+def has_meaningful_card_reply(text: str) -> bool:
+    """True when card reply has meaningful words OR at least one ASCII digit."""
+    return has_meaningful_content(text) or bool(re.search(r"[0-9]", str(text or "")))
+
+
 def has_explicit_teach_marker(text: str) -> bool:
     return bool(_EXPLICIT_TEACH_FOLDED_RE.search(fold_pl(text)))
 
@@ -450,7 +455,16 @@ def extract_fact_anchors_and_title(
     subject = ""
     if ":" in cleaned and cleaned.index(":") <= 48 and cleaned.index(":") >= 2:
         cand = cleaned[:cleaned.index(":")].strip(" \t\"'„”«»")
-        if 2 <= len(fold_pl(cand)) <= 48 and len(cand.split()) <= 5 and not re.fullmatch(r"\d+", fold_pl(cand)):
+        cf = fold_pl(cand)
+        after_colon = cleaned[cleaned.index(":") + 1:]
+        is_time_like = bool(re.match(r"^[0-9]{2}(?:[^0-9]|$)", after_colon)) and bool(re.fullmatch(r"(?:[a-z]{1,2}\s+)?[0-9]{1,2}", cf))
+        if (
+            2 <= len(cf) <= 48
+            and len(cand.split()) <= 5
+            and not re.fullmatch(r"[0-9]+", cf)
+            and not is_time_like
+            and not re.fullmatch(r"(?:[a-z]{1,2}\s+)?[0-9]+", cf)
+        ):
             subject = cand
     if not subject:
         fv = _fold_for_regex_keep_len(cleaned.rstrip(".!?"))

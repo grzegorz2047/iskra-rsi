@@ -140,6 +140,37 @@ def _looks_like_smalltalk_short(text: str) -> bool:
     }
 
 
+def _is_bare_gap_value(text: str) -> bool:
+    raw = str(text or "").strip()
+    if not raw or len(raw) > 40 or "?" in raw:
+        return False
+    if _looks_like_question(raw) or _looks_like_smalltalk_short(raw) or _looks_like_non_fact_or_refusal(raw):
+        return False
+    if is_clear_negative(raw) or is_clear_affirmative(raw):
+        return False
+    v = re.sub(r"[.!]$", "", raw).strip()
+    if not v:
+        return False
+    # 1. Bare number, decimal, percentage (ASCII digits only for JS<->Python parity)
+    if re.fullmatch(r"(?:(?:ok\.?|okolo|około|ponad|prawie|do|od)\s+)?[0-9]+(?:[.,][0-9]+)?%?", v, re.IGNORECASE):
+        return True
+    # 2. Time, score, or time interval with colon
+    if re.fullmatch(r"(?:(?:o|od|do|godz\.?)\s+)?[0-9]{1,2}:[0-9]{1,2}(?:\s*[-–—]\s*[0-9]{1,2}:[0-9]{1,2})?", v, re.IGNORECASE):
+        return True
+    # 3. Range, postal code, phone number, or dotted/dashed/slashed date
+    if re.fullmatch(r"(?:(?:od|do|w\s+godz\.?)\s+)?\+?[0-9]{1,4}(?:[\s.\-\u2013\u2014][0-9]{1,4}){1,4}", v, re.IGNORECASE):
+        return True
+    if re.fullmatch(r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}", v):
+        return True
+    # 4. Number (or numeric range) + single short unit/measure (no verb phrases)
+    if re.fullmatch(r"(?:(?:ok\.?|okolo|około|do|od|ponad)\s+)?[0-9]+(?:[.,][0-9]+)?(?:\s*[-–—]\s*[0-9]+(?:[.,][0-9]+)?)?\s*[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ°%]{1,16}", v):
+        return True
+    # 5. Single alphanumeric code (ASCII letters + digits, optional hyphens, no spaces)
+    if re.fullmatch(r"(?=[A-Za-z0-9-]{2,16}$)(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", v):
+        return True
+    return False
+
+
 def _is_open_practical_question(text: str) -> bool:
     f = fold_pl(text)
     if not f:
@@ -425,15 +456,7 @@ def resolve_turn(
         is_q = _looks_like_question(text)
         is_st = _looks_like_smalltalk_short(text)
         is_refusal = _looks_like_non_fact_or_refusal(text)
-        is_bare_gap_value = (
-            bool(re.search(r"\d", text))
-            and len(text) <= 64
-            and (not is_q)
-            and (not is_st)
-            and (not is_refusal)
-            and (not is_clear_negative(text))
-            and (not is_clear_affirmative(text))
-        )
+        is_bare_gap_value = _is_bare_gap_value(text)
         if is_q or is_st or is_refusal:
             # User changed topic, thanked, or refused -> clear gap and proceed normally without learning!
             st["pending_gap"] = None
@@ -453,7 +476,7 @@ def resolve_turn(
             is_open_gap = bool(pending_gap.get("open_q"))
             st["pending_gap"] = None
             ft = fold_pl(text)
-            if is_open_gap and pq:
+            if (is_open_gap or is_bare_gap_value) and pq:
                 clean_q = re.sub(r"[?!.]+$", "", pq.strip()).strip()
                 ans = text.strip()
                 if ans and ans[-1] not in ".!?":
